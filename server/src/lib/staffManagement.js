@@ -217,6 +217,25 @@ export async function manageStaffDesignation(config, actorId, action, input = {}
   return confirmed
 }
 
+export async function listEligibleReportingOfficers(config, departmentId) {
+  if (!UUID_PATTERN.test(departmentId)) {
+    const error = new Error('Invalid department ID.')
+    error.status = 400
+    throw error
+  }
+  const query = new URLSearchParams({
+    select: 'user_id,staff_id,full_name_mr,full_name_en,designation_en,designation_mr,role,department_id,active,approved,force_password_change',
+    department_id: `eq.${departmentId}`,
+    active: 'eq.true',
+    approved: 'eq.true',
+    force_password_change: 'eq.false',
+    role: 'in.(department_head,supervising_officer,supervisor)',
+    order: 'full_name_en.asc,full_name_mr.asc',
+  })
+  const rows = await request(config, `/rest/v1/staff_profiles?${query}`)
+  return Array.isArray(rows) ? rows : []
+}
+
 export async function listStaffDirectory(config) {
   const staffQuery = new URLSearchParams({
     select: 'user_id,staff_id,full_name_mr,full_name_en,designation_id,designation_mr,designation_en,department_id,mobile_e164,official_contact_number,role,active,approved,force_password_change,profile_verified,is_main_system_admin,updated_at,department:departments(id,code,name,name_mr)',
@@ -251,8 +270,9 @@ async function validateProfile(config, input, { requireDesignation = false } = {
     'supervising_officer',
     'junior_section_officer',
     'assigned_staff',
+    'nagarsevak',
   ]
-  const creatableRoles = ['department_head', 'supervising_officer', 'junior_section_officer', 'assigned_staff']
+  const creatableRoles = ['department_head', 'supervising_officer', 'junior_section_officer', 'assigned_staff', 'nagarsevak']
   const role = (requireDesignation ? creatableRoles : allRoles).includes(input?.role) ? input.role : ''
   const designationId = typeof input?.designation_id === 'string' ? input.designation_id : ''
   const textFields = ['staff_id', 'full_name_mr', 'full_name_en', 'designation_mr', 'designation_en']
@@ -266,16 +286,17 @@ async function validateProfile(config, input, { requireDesignation = false } = {
   const rawWards = input?.ward_ids ?? []
   const rawPermissions = input?.permissions ?? []
   const rawReportsTo = input?.reports_to_user_id ?? ''
-  if (!mobile || !UUID_PATTERN.test(departmentId) || !role ||
+  const isNagarsevak = role === 'nagarsevak'
+  if (!mobile || (!isNagarsevak && !UUID_PATTERN.test(departmentId)) || !role ||
       !officialContact ||
       (!profile.full_name_mr && !profile.full_name_en) ||
-      (!designationId && !profile.designation_mr && !profile.designation_en) ||
+      (!isNagarsevak && !designationId && !profile.designation_mr && !profile.designation_en) ||
       profile.staff_id.length > 80 ||
       Object.values(profile).some(value => value.length > 180) ||
       typeof (input?.active ?? true) !== 'boolean' ||
       typeof (input?.profile_verified ?? false) !== 'boolean' ||
       (designationId !== '' && !UUID_PATTERN.test(designationId)) ||
-      (requireDesignation && !designationId) ||
+      (requireDesignation && !isNagarsevak && !designationId) ||
       !Array.isArray(rawWards) ||
       rawWards.some(id => typeof id !== 'string' || !UUID_PATTERN.test(id)) ||
       !Array.isArray(rawPermissions) ||
@@ -291,7 +312,12 @@ async function validateProfile(config, input, { requireDesignation = false } = {
     error.status = 400
     throw error
   }
-  if (designationId) {
+  if (isNagarsevak && wards.length === 0) {
+    const error = new Error('Assign at least one authorized ward to a Nagarsevak account.')
+    error.status = 400
+    throw error
+  }
+  if (designationId && !isNagarsevak) {
     const designationQuery = new URLSearchParams({
       select: 'id,department_id,name_mr,name_en,is_active',
       id: `eq.${designationId}`,
@@ -318,11 +344,28 @@ async function validateProfile(config, input, { requireDesignation = false } = {
   }
   const permissions = rawPermissions.map(item => ({ permission_code: item.permission_code, ward_id: item.ward_id }))
   const reportsTo = rawReportsTo || null
+  if (reportsTo) {
+    const managerQuery = new URLSearchParams({
+      select: 'user_id,department_id,role,active,approved,force_password_change',
+      user_id: `eq.${reportsTo}`,
+      department_id: `eq.${departmentId}`,
+      active: 'eq.true',
+      approved: 'eq.true',
+      force_password_change: 'eq.false',
+      limit: '1',
+    })
+    const [manager] = await request(config, `/rest/v1/staff_profiles?${managerQuery}`)
+    if (!manager || !['department_head', 'supervising_officer', 'supervisor'].includes(manager.role)) {
+      const error = new Error('Select an active, approved eligible reporting officer from the selected department.')
+      error.status = 400
+      throw error
+    }
+  }
   const profileVerified = input?.profile_verified === true
   return {
     profile: {
       ...profile,
-      department_id: departmentId,
+      department_id: isNagarsevak ? null : departmentId,
       designation_id: designationId || null,
       mobile_e164: mobile,
       official_contact_number: officialContact,
@@ -372,9 +415,9 @@ async function saveStaffDesignation(config, staffUserId, designationId) {
   }
 }
 
-function validateStaffPassword(password) {
-  if (typeof password !== 'string' || password.length < 12 || password.length > 128) {
-    const error = new Error('Set a staff password between 12 and 128 characters.')
+export function validateStaffPassword(password) {
+  if (typeof password !== 'string' || password.length < 8 || password.length > 128) {
+    const error = new Error('Set a staff password between 8 and 128 characters.')
     error.status = 400
     throw error
   }
@@ -422,6 +465,11 @@ export async function updateStaffAccount(config, actorId, staffUserId, input) {
     throw error
   }
   const normalized = await validateProfile(config, input)
+  if (normalized.reportsTo === staffUserId) {
+    const error = new Error('A staff member cannot be their own reporting officer.')
+    error.status = 400
+    throw error
+  }
   const query = new URLSearchParams({
     select: 'user_id,mobile_e164',
     user_id: `eq.${staffUserId}`,
@@ -551,6 +599,7 @@ export async function getStaffDashboard(config, userId, staff) {
     staff.approved &&
     !staff.force_password_change
   let scopes = []
+  const isNagarsevak = staff.role === 'nagarsevak' && !staff.is_main_system_admin
   let permissions = new Set()
   let staffOptions = []
   let departments = []
@@ -575,6 +624,18 @@ export async function getStaffDashboard(config, userId, staff) {
         ward_ids: wardRows.filter(row => row.staff_user_id === option.user_id).map(row => row.ward_id),
       }))
     }
+  } else if (isNagarsevak) {
+    departments = await listDepartments(config)
+    const assignedRows = await request(config, `/rest/v1/staff_ward_assignments?${new URLSearchParams({
+      select: 'ward_id,ward:wards(id,ward_number,ward_name,is_active)',
+      staff_user_id: `eq.${userId}`,
+    })}`)
+    wards = assignedRows.map(row => row.ward).filter(Boolean).filter(ward => ward.is_active)
+    const wardIds = new Set(wards.map(ward => ward.id))
+    scopes = departments.flatMap(department =>
+      [...wardIds].map(wardId => ({ department_id: department.id, ward_id: wardId })),
+    )
+    permissions = new Set(['complaints.read'])
   } else {
     departments = await listDepartments(config)
     const query = new URLSearchParams({
@@ -645,6 +706,7 @@ export async function getStaffDashboard(config, userId, staff) {
     ...staff,
     user_id: userId,
     is_main_system_admin: isMainAdministrator,
+    is_nagarsevak: isNagarsevak,
     authorized_wards: wards,
     ward_permissions: [...permissions],
     canUpdate: permissions.has('complaints.update'),

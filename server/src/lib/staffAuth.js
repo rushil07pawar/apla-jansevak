@@ -252,6 +252,7 @@ async function getStaffAccess(config, userId, staff) {
   const authorizedWards = activeWards.filter(ward => permittedWardIds.has(ward.id))
   const isMainAdministrator = staff.is_main_system_admin === true &&
     staff.role === 'administrator'
+  const isNagarsevak = staff.role === 'nagarsevak'
   let reportsTo = null
   const reportsToId = hierarchy[0]?.reports_to_user_id
   if (reportsToId) {
@@ -272,13 +273,14 @@ async function getStaffAccess(config, userId, staff) {
     reportsTo = managers[0] || null
   }
   return {
-    wards: authorizedWards,
+    wards: isNagarsevak ? activeWards : authorizedWards,
     permissions: permissions.filter(permission =>
       permission.department_id === staff.department_id &&
       activeWards.some(ward => ward.id === permission.ward_id),
     ),
     reportsTo,
     isMainAdministrator,
+    isNagarsevak,
   }
 }
 
@@ -294,7 +296,7 @@ export async function authorizeStaffLogin(config, userId, mobile) {
     return { authorized: false, status: 403, message: 'Contact the Main System Administrator to set or reset your password.' }
   }
   const access = await getStaffAccess(config, staff.user_id, staff)
-  if (!access.isMainAdministrator && !access.wards.length) {
+  if (!access.isMainAdministrator && !access.isNagarsevak && !access.wards.length) {
     return { authorized: false, status: 403, message: 'No active ward and complaint permissions are assigned to this account. Contact the Main System Administrator.' }
   }
   return { authorized: true, staff: { ...staff, ...access } }

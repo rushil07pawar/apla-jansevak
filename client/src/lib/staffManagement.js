@@ -86,6 +86,10 @@ export async function setStaffDesignationActive(designationId, active) {
   })
 }
 
+export async function getEligibleReportingOfficers(departmentId) {
+  return request(`/api/admin/reporting-officers/${encodeURIComponent(departmentId)}`)
+}
+
 export async function getAdminStaff() {
   return request('/api/admin/staff')
 }

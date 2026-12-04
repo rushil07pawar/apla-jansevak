@@ -6,6 +6,7 @@ import {
   listDepartments,
   listStaffDesignations,
   listStaffDirectory,
+  listEligibleReportingOfficers,
   listSystemSettings,
   listWards,
   manageDepartment,
@@ -60,6 +61,9 @@ router.get('/departments', handleAdmin(async ({ config }) => listDepartments(con
 router.get('/wards', handleAdmin(async ({ config }) => listWards(config)))
 router.get('/designations', handleAdmin(async ({ config }) => listStaffDesignations(config)))
 router.get('/staff', handleAdmin(async ({ config }) => listStaffDirectory(config)))
+router.get('/reporting-officers/:departmentId', handleAdmin(async ({ config, req }) =>
+  listEligibleReportingOfficers(config, req.params.departmentId),
+))
 router.get('/system-settings', handleAdmin(async ({ config }) => listSystemSettings(config)))
 router.get('/dashboard', handleAdmin(async ({ config, userId, staff }) =>
   getStaffDashboard(config, userId, staff),
