@@ -1,11 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { ArrowRight, CheckCircle2, Eye, EyeOff, ImagePlus, LogIn, MapPin, RefreshCw, Search, ShieldCheck, UserPlus } from 'lucide-react'
+import { CircleMarker, MapContainer, TileLayer, useMapEvents } from 'react-leaflet'
+import exifr from 'exifr'
+import 'leaflet/dist/leaflet.css'
 import { getCitizenIdentity, getMainAdministratorSetupStatus, registerCitizen, setupMainAdministrator, signInCitizen, signInMainAdministrator, signInStaff } from './lib/auth'
-import { complaintCategories, getComplaint, submitComplaint } from './lib/complaints'
+import { getComplaint, getComplaintConfiguration, submitComplaint } from './lib/complaints'
 import { createAdminDepartment, createStaffAccount, createStaffDesignation, deleteAdminSystemSetting, getAdminAuditLogs, getAdminDashboard, getAdminDepartments, getAdminDesignations, getAdminStaff, getAdminSystemSettings, getAdminWards, getStaffDashboard, saveAdminSystemSetting, setAdminStaffPassword, setStaffAccountActive, setStaffDesignationActive, takeComplaintAction, updateAdminDepartment, updateStaffAccount, updateStaffDesignation } from './lib/staffManagement'
 import { isSupabaseConfigured, requireSupabase } from './lib/supabaseClient'
 import './App.css'
+
+const complaintCategories = []
 
 const COPYRIGHT_YEAR = 2026
 const registrationFields = [
@@ -548,7 +553,183 @@ function RequireCitizen({ children }) {
   return children
 }
 
+function LocationPicker({ coordinates, onPick }) {
+  useMapEvents({
+    click(event) {
+      onPick({ latitude: event.latlng.lat, longitude: event.latlng.lng, source: 'manual_pin', accuracy: null })
+    },
+  })
+  return coordinates?.latitude && coordinates?.longitude
+    ? <CircleMarker center={[coordinates.latitude, coordinates.longitude]} radius={8} pathOptions={{ color: '#116553', fillColor: '#20a17c', fillOpacity: 0.9 }} />
+    : null
+}
+
 function ComplaintForm() {
+  const [categoryId, setCategoryId] = useState('')
+  const [subcategoryId, setSubcategoryId] = useState('')
+  const [title, setTitle] = useState('')
+  const [description, setDescription] = useState('')
+  const [photos, setPhotos] = useState([])
+  const [photoPreviews, setPhotoPreviews] = useState([])
+  const [formattedAddress, setFormattedAddress] = useState('')
+  const [coordinates, setCoordinates] = useState(null)
+  const [configuration, setConfiguration] = useState({ categories: [], subcategories: [], wards: [] })
+  const [locationError, setLocationError] = useState('')
+  const [exifStatus, setExifStatus] = useState('not_processed')
+  const [errors, setErrors] = useState({})
+  const [busy, setBusy] = useState(false)
+  const [locating, setLocating] = useState(false)
+  const [message, setMessage] = useState('')
+  const [submitted, setSubmitted] = useState(null)
+  const navigate = useNavigate()
+
+  useEffect(() => {
+    let active = true
+    getComplaintConfiguration()
+      .then(data => { if (active) setConfiguration(data) })
+      .catch(error => { if (active) setMessage(error.message) })
+    return () => { active = false }
+  }, [])
+
+  useEffect(() => () => photoPreviews.forEach(preview => URL.revokeObjectURL(preview)), [photoPreviews])
+
+  async function handlePhotoChange(event) {
+    const selected = [...(event.target.files || [])]
+    if (selected.length > 5) {
+      setPhotos([])
+      setErrors(current => ({ ...current, photos: 'Upload no more than five photographs.' }))
+      event.target.value = ''
+      return
+    }
+    for (const photo of selected) {
+      if (!['image/jpeg', 'image/png', 'image/webp'].includes(photo.type) || !photo.size || photo.size > 5 * 1024 * 1024) {
+        setPhotos([])
+        setErrors(current => ({ ...current, photos: 'Choose JPEG, PNG, or WebP photographs smaller than 5 MB each.' }))
+        event.target.value = ''
+        return
+      }
+    }
+    setErrors(current => ({ ...current, photos: '' }))
+    setPhotos(selected)
+    setPhotoPreviews(selected.map(photo => URL.createObjectURL(photo)))
+
+    for (const photo of selected) {
+      try {
+        const metadata = await exifr.parse(photo, { gps: true })
+        if (Number.isFinite(metadata?.latitude) && Number.isFinite(metadata?.longitude)) {
+          setExifStatus('found')
+          setCoordinates({ latitude: metadata.latitude, longitude: metadata.longitude, source: 'image_exif', accuracy: null })
+          setLocationError('')
+          return
+        }
+        setExifStatus(metadata ? 'missing' : 'not_processed')
+      } catch {
+        setExifStatus('invalid')
+      }
+    }
+  }
+
+  function requestLocation() {
+    setLocationError('')
+    if (!navigator.geolocation) {
+      setLocationError('Location is not supported. Select the pin manually.')
+      return
+    }
+    setLocating(true)
+    navigator.geolocation.getCurrentPosition(
+      position => {
+        setLocating(false)
+        const { latitude, longitude, accuracy } = position.coords
+        if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) {
+          setLocationError('Invalid browser coordinates. Select the pin manually.')
+          return
+        }
+        setCoordinates({ latitude, longitude, accuracy: Number.isFinite(accuracy) ? accuracy : null, source: 'device_gps' })
+      },
+      error => {
+        setLocating(false)
+        const reasons = {
+          1: 'Location permission was denied. Select the pin manually or allow browser location.',
+          2: 'Your location could not be determined. Select the pin manually.',
+          3: 'Location lookup timed out. Select the pin manually or retry.',
+        }
+        setLocationError(reasons[error.code] || 'Unable to get location. Select the pin manually.')
+      },
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 },
+    )
+  }
+
+  async function handleSubmit(event) {
+    event.preventDefault()
+    setMessage('')
+    const nextErrors = {}
+    if (!categoryId) nextErrors.category = 'Choose a complaint category.'
+    if (!subcategoryId) nextErrors.subcategory = 'Choose a complaint subcategory.'
+    if (title.trim().length < 5 || title.trim().length > 160) nextErrors.title = 'Title must be 5–160 characters.'
+    if (description.trim().length < 10 || description.trim().length > 5000) nextErrors.description = 'Description must be 10–5000 characters.'
+    if (!photos.length) nextErrors.photos = 'Upload at least one photograph.'
+    if (!coordinates?.latitude || !coordinates?.longitude) nextErrors.location = 'Confirm a location with EXIF, device GPS, or map pin.'
+    setErrors(nextErrors)
+    if (Object.keys(nextErrors).length) return
+
+    const ward = configuration.wards[0]
+    if (!ward) {
+      setMessage('The active pilot ward is not available.')
+      return
+    }
+    setBusy(true)
+    try {
+      const complaint = await submitComplaint({ title, categoryId, subcategoryId, description, photos, wardId: ward.id, formattedAddress, coordinates })
+      setSubmitted(complaint)
+    } catch (error) {
+      setMessage(error.message || 'Unable to submit your complaint.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (submitted) {
+    return (
+      <Layout>
+        <section className="result-card" aria-labelledby="submission-success">
+          <CheckCircle2 size={42} className="success-icon" />
+          <p className="eyebrow">Complaint submitted</p>
+          <h1 id="submission-success">Thank you for reporting this issue.</h1>
+          <p>Your reference number is:</p>
+          <code className="complaint-reference">{submitted.reference_number || submitted.id}</code>
+          <div className="result-actions">
+            <Link className="button button-primary" to={`/complaints/${encodeURIComponent(submitted.id)}`}>View complaint status <ArrowRight size={18} /></Link>
+            <button className="button button-secondary" type="button" onClick={() => navigate('/')}>Return home</button>
+          </div>
+        </section>
+      </Layout>
+    )
+  }
+
+  const subcategories = configuration.subcategories.filter(row => row.category_id === categoryId)
+  const center = coordinates?.latitude && coordinates?.longitude ? [coordinates.latitude, coordinates.longitude] : [19.2967, 73.0631]
+
+  return (
+    <Layout>
+      <section className="form-page">
+        <div className="page-heading"><p className="eyebrow">Citizen services · Ward No. 06</p><h1>Report a civic problem</h1><p>Upload photographs, confirm the location, and describe the issue.</p></div>
+        <form className="form-card complaint-form" onSubmit={handleSubmit} noValidate>
+          <label className="field"><span>Complaint title</span><input value={title} onChange={event => setTitle(event.target.value)} maxLength={160} required />{errors.title && <small className="field-error">{errors.title}</small>}</label>
+          <label className="field"><span>Complaint category</span><select value={categoryId} onChange={event => { setCategoryId(event.target.value); setSubcategoryId('') }} required><option value="">Select a category</option>{configuration.categories.map(option => <option value={option.id} key={option.id}>{option.name}</option>)}</select>{errors.category && <small className="field-error">{errors.category}</small>}</label>
+          <label className="field"><span>Complaint subcategory</span><select value={subcategoryId} onChange={event => setSubcategoryId(event.target.value)} required disabled={!categoryId}><option value="">Select a subcategory</option>{subcategories.map(option => <option value={option.id} key={option.id}>{option.name}</option>)}</select>{errors.subcategory && <small className="field-error">{errors.subcategory}</small>}</label>
+          <label className="field"><span>Detailed description</span><textarea value={description} onChange={event => setDescription(event.target.value)} rows={6} maxLength={5000} required /><small className="field-hint">10–5000 characters · {description.length}/5000</small>{errors.description && <small className="field-error">{errors.description}</small>}</label>
+          <div className="field"><span id="photo-label">Photographs <b className="required-mark">Required</b></span><label className="upload-control" htmlFor="complaint-photos"><ImagePlus size={22} /><span>{photos.length ? `${photos.length} photo(s) selected` : 'Choose 1–5 photos (JPEG, PNG, WebP · 5 MB each)'}</span><input id="complaint-photos" type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={handlePhotoChange} /></label>{photoPreviews.length > 0 && <div className="photo-preview-grid">{photoPreviews.map((preview, index) => <img className="photo-preview" src={preview} alt={`Complaint photograph ${index + 1}`} key={preview} />)}</div>}<small className="field-hint">Photo GPS status: {exifStatus.replace('_', ' ')}</small>{errors.photos && <small className="field-error">{errors.photos}</small>}</div>
+          <div className="field location-field"><span>Location confirmation <b className="required-mark">Required</b></span><p className="field-hint">The final pin is the complaint location only after confirmation.</p><label className="field"><span>Landmark or formatted address</span><input value={formattedAddress} onChange={event => setFormattedAddress(event.target.value)} maxLength={300} placeholder="Nearby landmark or address" /></label>{coordinates && <div className="coordinates" role="status"><MapPin size={18} /><span>{coordinates.latitude.toFixed(6)}, {coordinates.longitude.toFixed(6)} · {coordinates.source.replace('_', ' ')}</span></div>}{locationError && <p className="field-error" role="alert">{locationError}</p>}{errors.location && <small className="field-error">{errors.location}</small>}<button className="button button-secondary location-retry" type="button" onClick={requestLocation} disabled={locating}><RefreshCw size={16} /> {locating ? 'Getting location…' : 'Use device location'}</button><div className="complaint-map"><MapContainer center={center} zoom={14} scrollWheelZoom={false}><TileLayer attribution="&copy; OpenStreetMap contributors" url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" /><LocationPicker coordinates={coordinates} onPick={setCoordinates} /></MapContainer></div></div>
+          <p className="privacy-note">Complaint photographs remain private. The final location is linked to your authenticated citizen account.</p>
+          <button className="button button-primary form-submit" type="submit" disabled={busy || locating}>{busy ? 'Submitting…' : 'Submit complaint'} <ArrowRight size={18} /></button>
+          {message && <p className="notice notice-error" role="alert">{message}</p>}
+        </form>
+      </section>
+    </Layout>
+  )
+}
+
+function LegacyComplaintForm() {
   const [category, setCategory] = useState('')
   const [description, setDescription] = useState('')
   const [photo, setPhoto] = useState(null)
@@ -771,12 +952,21 @@ function ComplaintDetails() {
         <h1>{complaint.category}</h1>
         <p className="status-pill">{complaint.status.replaceAll('_', ' ')}</p>
         <dl className="details-list">
-          <div><dt>Reference ID</dt><dd>{complaint.id}</dd></div>
-          <div><dt>Submitted</dt><dd>{new Date(complaint.created_at).toLocaleString()}</dd></div>
+          <div><dt>Reference number</dt><dd>{complaint.reference_number || complaint.id}</dd></div>
+          <div><dt>Title</dt><dd>{complaint.title}</dd></div>
+          <div><dt>Submitted</dt><dd>{new Date(complaint.submitted_at || complaint.created_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST</dd></div>
+          <div><dt>SLA deadline</dt><dd>{complaint.sla_due_at ? `${new Date(complaint.sla_due_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST` : 'Not available'}</dd></div>
+          <div><dt>SLA status</dt><dd>{complaint.sla_status || 'active'}</dd></div>
           <div><dt>Ward</dt><dd>Ward No. 06</dd></div>
           <div><dt>Description</dt><dd>{complaint.description}</dd></div>
-          <div><dt>Location</dt><dd>{Number(complaint.latitude).toFixed(6)}, {Number(complaint.longitude).toFixed(6)}</dd></div>
+          <div><dt>Location</dt><dd>{Number(complaint.latitude).toFixed(6)}, {Number(complaint.longitude).toFixed(6)} · {complaint.location_source?.replace('_', ' ') || 'not recorded'}</dd></div>
+          {complaint.formatted_address && <div><dt>Address or landmark</dt><dd>{complaint.formatted_address}</dd></div>}
+          {complaint.resolution_remarks && <div><dt>Resolution details</dt><dd>{complaint.resolution_remarks}</dd></div>}
         </dl>
+        {complaint.latitude != null && complaint.longitude != null && (
+          <div className="complaint-map"><MapContainer center={[Number(complaint.latitude), Number(complaint.longitude)]} zoom={15} scrollWheelZoom={false}><TileLayer attribution="&copy; OpenStreetMap contributors" url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" /><CircleMarker center={[Number(complaint.latitude), Number(complaint.longitude)]} radius={8} pathOptions={{ color: '#116553', fillColor: '#20a17c', fillOpacity: 0.9 }} /></MapContainer></div>
+        )}
+        {complaint.history?.length > 0 && <><h2>Status timeline</h2><ol className="status-timeline">{complaint.history.map(item => <li key={item.id}><strong>{item.new_status.replaceAll('_', ' ')}</strong><span>{new Date(item.created_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST</span>{item.note && <p>{item.note}</p>}</li>)}</ol></>}
         <Link className="button button-secondary" to="/complaints/new">Report another problem</Link>
       </section>
     </Layout>
@@ -914,14 +1104,15 @@ function StaffDashboard({ administratorOnly = false }) {
           <div><dt>Reporting officer</dt><dd>{state.staff.reportsTo?.full_name_mr || state.staff.reportsTo?.full_name_en || state.staff.reportsTo?.staff_id || 'Not configured'}</dd></div>
         </dl>
         <div className="work-stat-grid" id={administratorOnly ? 'admin-reports' : undefined}>
-          {[['Assigned to me', state.stats.assigned], ['Pending', state.stats.pending], ['Submitted', state.stats.submitted], ['In progress', state.stats.in_progress], ['Resolved', state.stats.resolved], ['Visible total', state.stats.total]].map(([label, value]) => <div key={label}><span>{label}</span><strong>{value}</strong></div>)}
+          {[['Assigned to me', state.stats.assigned], ['Pending', state.stats.pending], ['Submitted', state.stats.submitted], ['In progress', state.stats.in_progress], ['Resolved', state.stats.resolved], ['Overdue', state.stats.overdue], ['Visible total', state.stats.total]].map(([label, value]) => <div key={label}><span>{label}</span><strong>{value}</strong></div>)}
         </div>
         {state.staff.is_main_system_admin && state.complaints.length > 0 && <div className="department-statistics"><h2>Department complaint counts</h2>{state.departments.map(department => {
           const count = state.complaints.filter(complaint => complaint.department_id === department.id).length
           return <p key={department.id}><strong>{department.name_mr}</strong> · {department.name}: {count}</p>
-        })}{state.complaints.some(complaint => !complaint.department_id) && <p><strong>Unrouted (manual review required)</strong>: {state.complaints.filter(complaint => !complaint.department_id).length}</p>}<p className="field-hint">Overdue tracking is unavailable until an approved due-date/SLA rule exists.</p></div>}
+        })}{state.complaints.some(complaint => !complaint.department_id) && <p><strong>Unrouted (manual review required)</strong>: {state.complaints.filter(complaint => !complaint.department_id).length}</p>}</div>}
         {state.staff.is_main_system_admin && <button className="button button-secondary" type="button" onClick={() => navigate('/staff/management')}>Open staff, department, settings, and audit management</button>}
         {state.actionMessage && <p className="notice" role="status">{state.actionMessage}</p>}
+        {state.stats.overdue > 0 && <section className="sla-escalations"><h2>SLA escalations</h2>{state.complaints.filter(complaint => complaint.sla_status === 'overdue' || (complaint.sla_due_at && new Date(complaint.sla_due_at).getTime() < Date.now() && !['resolved', 'closed', 'rejected'].includes(complaint.status))).map(complaint => <p key={complaint.id}><strong>{complaint.reference_number || complaint.id}</strong> · {complaint.category} · Due {complaint.sla_due_at ? new Date(complaint.sla_due_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) + ' IST' : 'not recorded'} · {complaint.status.replaceAll('_', ' ')}</p>)}</section>}
         <div className="queue-filters"><button type="button" className={onlyAssigned ? 'button button-primary' : 'button button-secondary'} aria-pressed={onlyAssigned} onClick={() => setOnlyAssigned(value => !value)}>{onlyAssigned ? 'Showing my assigned complaints' : 'Show only complaints assigned to me'}</button></div>
         <div className="work-queue" id={administratorOnly ? 'all-complaints' : undefined}>
           {visibleComplaints.length ? visibleComplaints.map(complaint => {
@@ -962,7 +1153,7 @@ function StaffDashboard({ administratorOnly = false }) {
                     const form = new FormData(event.currentTarget)
                     runAction(complaint.id, { action: 'status', status: form.get('status'), note: form.get('note') })
                   }}>
-                    <label className="field"><span>Update status</span><select name="status" defaultValue={complaint.status === 'submitted' ? 'acknowledged' : complaint.status === 'acknowledged' ? 'in_progress' : complaint.status}><option value="acknowledged">Acknowledged</option><option value="in_progress">In progress</option><option value="resolved">Resolved</option><option value="closed">Closed</option><option value="rejected">Rejected</option></select></label>
+                    <label className="field"><span>Update status</span><select name="status" defaultValue={complaint.status === 'submitted' ? 'assigned' : complaint.status === 'assigned' ? 'accepted' : complaint.status === 'accepted' ? 'in_progress' : complaint.status === 'in_progress' ? 'resolved' : complaint.status}><option value="assigned">Assigned</option><option value="accepted">Accepted</option><option value="in_progress">In progress</option><option value="resolved">Resolved</option><option value="closed">Closed</option><option value="rejected">Rejected</option></select></label>
                     <label className="field"><span>Status note (visible to the complaint owner)</span><input name="note" maxLength="2000" /></label>
                     <button className="button button-secondary" disabled={state.busyId === complaint.id}>Save status</button>
                   </form>

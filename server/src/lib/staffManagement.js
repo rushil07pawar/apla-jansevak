@@ -649,7 +649,7 @@ export async function getStaffDashboard(config, userId, staff) {
     : scopes.map(scope => `and(department_id.eq.${scope.department_id},ward_id.eq.${scope.ward_id})`)
   const filter = `(${filters.join(',')})`
   const complaintQuery = new URLSearchParams({
-    select: 'id,department_id,ward_id,title,description,category,severity,status,latitude,longitude,photo_path,created_at,updated_at',
+    select: 'id,reference_number,department_id,ward_id,title,description,category,subcategory,severity,status,routing_status,latitude,longitude,formatted_address,location_source,location_accuracy_meters,location_verified,photo_path,sla_due_at,sla_status,breached_at,escalation_status,last_escalated_at,resolution_remarks,created_at,submitted_at,updated_at',
     or: filter,
     order: 'created_at.desc',
     limit: '500',
@@ -714,6 +714,9 @@ export async function getStaffDashboard(config, userId, staff) {
     if (complaint.status !== 'resolved' && complaint.status !== 'closed' && complaint.status !== 'rejected') {
       counts.pending += 1
     }
+    if (complaint.sla_status === 'overdue' || (complaint.sla_due_at && new Date(complaint.sla_due_at).getTime() < Date.now() && !['resolved', 'closed', 'rejected'].includes(complaint.status))) {
+      counts.overdue += 1
+    }
     return counts
   }, emptyStats())
   return { staff: dashboardStaff, complaints: enriched, staffOptions, departments, wards, stats }
@@ -734,7 +737,7 @@ async function listAllPages(config, path, pageSize = 500) {
 }
 
 function emptyStats() {
-  return { total: 0, assigned: 0, pending: 0, submitted: 0, acknowledged: 0, in_progress: 0, resolved: 0, closed: 0, rejected: 0 }
+  return { total: 0, assigned: 0, pending: 0, submitted: 0, acknowledged: 0, accepted: 0, in_progress: 0, resolved: 0, closed: 0, rejected: 0, overdue: 0 }
 }
 
 export async function manageComplaint(config, actorId, complaintId, input) {
@@ -792,6 +795,20 @@ export async function manageComplaint(config, actorId, complaintId, input) {
     UUID_PATTERN.test(input.department_id)
     ? input.department_id
     : null
+  if (input.action === 'status') {
+    return request(config, '/rest/v1/rpc/transition_complaint_status', {
+      method: 'POST',
+      body: JSON.stringify({
+        p_actor: actorId,
+        p_complaint_id: complaintId,
+        p_status: input.status,
+        p_note: typeof input.note === 'string' ? input.note.slice(0, 2000) : null,
+        p_resolution_remarks: typeof input.resolution_remarks === 'string'
+          ? input.resolution_remarks.slice(0, 5000)
+          : null,
+      }),
+    })
+  }
   return request(config, '/rest/v1/rpc/manage_complaint', {
     method: 'POST',
     body: JSON.stringify({

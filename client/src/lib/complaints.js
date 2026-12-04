@@ -1,146 +1,61 @@
 import { requireSupabase } from './supabaseClient'
+import { requireApiUrl } from './apiConfig'
 
-export const complaintCategories = [
-  'Roads & footpaths',
-  'Water & drainage',
-  'Cleanliness',
-  'Street lighting',
-]
-
-const bucketName = 'complaint-photos'
-const maxPhotoBytes = 5 * 1024 * 1024
-const photoExtensions = {
-  'image/jpeg': 'jpg',
-  'image/png': 'png',
-  'image/webp': 'webp',
+async function complaintRequest(path, options = {}) {
+  const { data: { session }, error } = await requireSupabase().auth.getSession()
+  if (error) throw error
+  if (!session?.access_token) throw new Error('Sign in to submit or view complaints.')
+  const response = await fetch(`${requireApiUrl()}${path}`, {
+    ...options,
+    headers: {
+      authorization: `Bearer ${session.access_token}`,
+      ...options.headers,
+    },
+  })
+  const data = await response.json().catch(() => ({}))
+  if (!response.ok) throw new Error(data.message || 'Complaint request failed.')
+  return data
 }
 
-function assertPhoto(photo) {
-  if (!photo) throw new Error('A complaint photograph is required.')
-  if (!photoExtensions[photo.type]) throw new Error('Choose a JPEG, PNG, or WebP image.')
-  if (photo.size <= 0 || photo.size > maxPhotoBytes) throw new Error('Photo must be smaller than 5 MB.')
+export async function getComplaintConfiguration() {
+  return complaintRequest('/api/complaints/configuration')
 }
 
-function withComplaintId(error, complaintId, action) {
-  const wrapped = new Error(`The complaint ${action} could not be completed: ${error.message}`)
-  wrapped.complaintId = complaintId
-  return wrapped
-}
-
-export async function submitComplaint({ category, description, photo, coordinates, draftComplaintId }) {
-  assertPhoto(photo)
-  if (!complaintCategories.includes(category)) {
-    throw new Error('Choose a valid complaint category.')
+export async function submitComplaint({ title, categoryId, subcategoryId, description, photos, coordinates, wardId, formattedAddress }) {
+  if (!photos?.length || photos.length > 5) throw new Error('Submit between one and five photographs.')
+  for (const photo of photos) {
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(photo.type)) throw new Error('Choose JPEG, PNG, or WebP photographs.')
+    if (!photo.size || photo.size > 5 * 1024 * 1024) throw new Error('Each photograph must be smaller than 5 MB.')
   }
-  if (typeof description !== 'string' || description.trim().length < 10 || description.trim().length > 5000) {
-    throw new Error('Description must be 10–5000 characters.')
-  }
-  if (
-    !coordinates
-    || !Number.isFinite(coordinates.latitude)
-    || !Number.isFinite(coordinates.longitude)
-    || Math.abs(coordinates.latitude) > 90
-    || Math.abs(coordinates.longitude) > 180
-  ) {
-    throw new Error('A category, description, photograph, and captured location are required.')
-  }
-
-  const client = requireSupabase()
-  const { data: { user }, error: authError } = await client.auth.getUser()
-  if (authError) throw authError
-  if (!user) throw new Error('Your session expired. Sign in again to submit your complaint.')
-
-  const { data: ward, error: wardError } = await client
-    .from('wards')
-    .select('id')
-    .eq('ward_number', 6)
-    .eq('is_active', true)
-    .maybeSingle()
-  if (wardError) throw wardError
-  if (!ward) throw new Error('The active Ward 06 pilot is not available. Please contact support.')
-
-  const complaintData = {
-    title: category,
-    category,
-    description: description.trim(),
-    ward_id: ward.id,
-    latitude: coordinates.latitude,
-    longitude: coordinates.longitude,
-  }
-  let complaintId = draftComplaintId
-  if (complaintId) {
-    const { data: draft, error: draftError } = await client
-      .from('complaints')
-      .update(complaintData)
-      .eq('id', complaintId)
-      .eq('citizen_id', user.id)
-      .eq('status', 'submitted')
-      .is('department_id', null)
-      .is('photo_path', null)
-      .select('id')
-      .maybeSingle()
-    if (draftError) throw draftError
-    if (!draft) throw new Error('The incomplete complaint could not be found. Start a new complaint.')
-  } else {
-    const { data: complaint, error: insertError } = await client
-      .from('complaints')
-      .insert({
-        citizen_id: user.id,
-        ...complaintData,
-      })
-      .select('id')
-      .single()
-    if (insertError) throw insertError
-    complaintId = complaint.id
-  }
-
-  const extension = photoExtensions[photo.type]
-  const photoPath = `${user.id}/${complaintId}/${crypto.randomUUID()}.${extension}`
-  const { error: uploadError } = await client.storage
-    .from(bucketName)
-    .upload(photoPath, photo, { contentType: photo.type, upsert: false })
-  if (uploadError) {
-    throw withComplaintId(uploadError, complaintId, 'photo upload')
-  }
-
-  const { data: linkedComplaint, error: linkError } = await client
-    .from('complaints')
-    .update({ photo_path: photoPath })
-    .eq('id', complaintId)
-    .eq('citizen_id', user.id)
-    .is('photo_path', null)
-    .select('id')
-    .maybeSingle()
-
-  if (linkError || !linkedComplaint) {
-    const { error: cleanupError } = await client.storage.from(bucketName).remove([photoPath])
-    const cause = linkError || new Error('The uploaded photo could not be linked to the complaint.')
-    if (cleanupError) {
-      throw withComplaintId(
-        new Error(`${cause.message} The uploaded photo also could not be cleaned up: ${cleanupError.message}`),
-        complaintId,
-        'submission',
-      )
-    }
-    throw withComplaintId(cause, complaintId, 'photo attachment')
-  }
-
-  return { id: linkedComplaint.id }
+  if (!coordinates?.latitude || !coordinates?.longitude) throw new Error('Confirm the complaint location before submission.')
+  const form = new FormData()
+  form.set('title', title)
+  form.set('category_id', categoryId)
+  form.set('subcategory_id', subcategoryId)
+  form.set('description', description)
+  form.set('ward_id', wardId)
+  form.set('latitude', String(coordinates.latitude))
+  form.set('longitude', String(coordinates.longitude))
+  form.set('formatted_address', formattedAddress || '')
+  form.set('location_source', coordinates.source)
+  form.set('location_accuracy_meters', coordinates.accuracy == null ? '' : String(coordinates.accuracy))
+  form.set('location_verified', 'true')
+  form.set('priority', String(coordinates.priority || 3))
+  photos.forEach(photo => form.append('photos', photo, photo.name))
+  return complaintRequest('/api/complaints', { method: 'POST', body: form })
 }
 
 export async function getComplaint(id) {
-  const client = requireSupabase()
-  const { data: { user }, error: authError } = await client.auth.getUser()
-  if (authError) throw authError
-  if (!user) throw new Error('Sign in to view complaint status.')
-
-  const { data: complaint, error } = await client
-    .from('complaints')
-    .select('id, category, description, status, created_at, ward_id, latitude, longitude')
-    .eq('id', id)
-    .eq('citizen_id', user.id)
-    .maybeSingle()
-  if (error) throw error
+  const data = await complaintRequest('/api/complaints')
+  const complaint = data.complaints.find(row => row.id === id || row.reference_number === id)
   if (!complaint) throw new Error('Complaint not found or you are not authorized to view it.')
-  return complaint
+  return { ...complaint, history: data.history?.[complaint.id] || [], attachments: data.attachments?.[complaint.id] || [], notifications: data.notifications || [] }
+}
+
+export async function listCitizenComplaints() {
+  return complaintRequest('/api/complaints')
+}
+
+export async function markComplaintNotificationRead(notificationId) {
+  return complaintRequest(`/api/complaints/notifications/${encodeURIComponent(notificationId)}/read`, { method: 'PATCH' })
 }

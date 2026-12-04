@@ -5,6 +5,7 @@ import healthRouter from './routes/health.js'
 import staffAuthRouter from './routes/staffAuth.js'
 import staffManagementRouter from './routes/staffManagement.js'
 import staffWorkRouter from './routes/staffWork.js'
+import complaintRouter from './routes/complaints.js'
 import { staffAuthEnvironmentStatus } from './lib/staffAuth.js'
 
 function configuredFrontendOrigins() {
@@ -62,6 +63,7 @@ export function createApp() {
   app.use('/api/staff-auth', staffAuthRouter)
   app.use('/api/admin', staffManagementRouter)
   app.use('/api/staff', staffWorkRouter)
+  app.use('/api/complaints', complaintRouter)
   app.use((_req, res) => res.status(404).json({ message: 'Route not found.' }))
   return app
 }
