@@ -16,7 +16,10 @@ async function request(path, options = {}) {
   })
   const data = await response.json().catch(() => ({}))
   if (!response.ok) {
-    throw new Error([data.message, data.cleanupWarning, data.rollbackWarning].filter(Boolean).join(' '))
+    const details = [data.message, data.msg, data.details, data.hint, data.code, data.cleanupWarning, data.rollbackWarning]
+      .filter(Boolean)
+      .join(' — ')
+    throw new Error(details || `Request failed (${response.status}).`)
   }
   return data
 }

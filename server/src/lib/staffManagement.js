@@ -20,8 +20,12 @@ async function request(config, path, options = {}) {
   let data
   try { data = text ? JSON.parse(text) : null } catch { data = null }
   if (!response.ok) {
-    const error = new Error(data?.message || data?.msg || `Supabase request failed (${response.status}).`)
+    const details = [data?.message, data?.msg, data?.details, data?.hint, data?.code]
+      .filter(Boolean)
+      .join(' — ')
+    const error = new Error(details || `Supabase request failed (${response.status}).`)
     error.status = response.status
+    error.supabaseCode = data?.code
     throw error
   }
   return data
@@ -147,9 +151,13 @@ export async function listWards(config) {
 export async function listStaffDesignations(config) {
   const query = new URLSearchParams({
     select: 'id,department_id,name_mr,name_en,is_active,created_at,updated_at',
-    order: 'department_id.asc,name_en.asc',
+    order: 'department_id.asc,name_en.asc,name_mr.asc',
   })
-  return request(config, `/rest/v1/staff_designations?${query}`)
+  const rows = await request(config, `/rest/v1/staff_designations?${query}`)
+  if (!Array.isArray(rows)) {
+    throw new Error('Supabase returned an invalid staff designation list.')
+  }
+  return rows
 }
 
 export async function manageStaffDesignation(config, actorId, action, input = {}, designationId = null) {
@@ -176,8 +184,9 @@ export async function manageStaffDesignation(config, actorId, action, input = {}
     error.status = 400
     throw error
   }
-  return request(config, '/rest/v1/rpc/manage_staff_designation', {
+  const returned = await request(config, '/rest/v1/rpc/manage_staff_designation', {
     method: 'POST',
+    headers: { prefer: 'return=representation' },
     body: JSON.stringify({
       p_actor: actorId,
       p_action: action,
@@ -188,6 +197,24 @@ export async function manageStaffDesignation(config, actorId, action, input = {}
       p_is_active: active,
     }),
   })
+  const designation = Array.isArray(returned) ? returned[0] : returned
+  if (!designation?.id) {
+    throw new Error('Supabase accepted the request but did not return the saved staff designation.')
+  }
+
+  const confirmedQuery = new URLSearchParams({
+    select: 'id,department_id,name_mr,name_en,is_active,created_at,updated_at',
+    id: `eq.${designation.id}`,
+    limit: '1',
+  })
+  const [confirmed] = await request(config, `/rest/v1/staff_designations?${confirmedQuery}`)
+  if (!confirmed || confirmed.id !== designation.id) {
+    throw new Error(`Supabase did not return the saved designation ${designation.id} from staff_designations.`)
+  }
+  if (action === 'create' && confirmed.department_id !== departmentId) {
+    throw new Error(`Designation ${designation.id} was saved under department ${confirmed.department_id}, not the selected department ${departmentId}.`)
+  }
+  return confirmed
 }
 
 export async function listStaffDirectory(config) {

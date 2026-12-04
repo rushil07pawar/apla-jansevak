@@ -1398,9 +1398,30 @@ function StaffManagement() {
       const result = editingDesignationId
         ? await updateStaffDesignation(editingDesignationId, designationProfile)
         : await createStaffDesignation(designationProfile)
-      setMessage(result.message)
+      const savedDesignation = result.designation
+      if (!savedDesignation?.id) {
+        throw new Error('The server confirmed the request but did not return the saved designation record.')
+      }
+
+      const refreshed = await getAdminDesignations()
+      if (!Array.isArray(refreshed)) {
+        throw new Error('Supabase returned an invalid designation list after insertion.')
+      }
+      const confirmed = refreshed.find(item => item.id === savedDesignation.id)
+      if (!confirmed) {
+        throw new Error(`Designation ${savedDesignation.id} was saved but could not be found in the Supabase staff_designations list.`)
+      }
+      if (confirmed.department_id !== designationProfile.department_id) {
+        throw new Error(`Designation ${savedDesignation.id} was saved under department ${confirmed.department_id}, not the selected department ${designationProfile.department_id}.`)
+      }
+
+      setState(current => ({
+        ...current,
+        status: 'loaded',
+        designations: refreshed,
+      }))
+      setMessage(`${result.message} Confirmed in staff_designations.`)
       cancelDesignationEdit()
-      await load()
     } catch (error) {
       setMessage(error.message || 'Unable to save this designation.')
     } finally {
