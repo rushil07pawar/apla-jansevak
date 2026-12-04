@@ -214,7 +214,18 @@ export async function listCitizenComplaints(req) {
     citizen_id: `eq.${user.id}`,
     order: 'created_at.desc',
   })
-  const complaints = await serviceRequest(config, `/rest/v1/complaints?${query}`)
+  let complaints
+  try {
+    complaints = await serviceRequest(config, `/rest/v1/complaints?${query}`)
+  } catch (error) {
+    if (!/column\s+complaints\.[a-z_]+\s+does not exist/i.test(error.message)) throw error
+    const legacyQuery = new URLSearchParams({
+      select: 'id,category,description,status,ward_id,department_id,latitude,longitude,photo_path,created_at,updated_at',
+      citizen_id: `eq.${user.id}`,
+      order: 'created_at.desc',
+    })
+    complaints = await serviceRequest(config, `/rest/v1/complaints?${legacyQuery}`)
+  }
   const ids = complaints.map(row => row.id)
   if (!ids.length) return { complaints: [], history: {}, attachments: {}, notifications: [] }
   const inFilter = `in.(${ids.join(',')})`

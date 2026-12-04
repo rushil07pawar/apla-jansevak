@@ -745,9 +745,25 @@ export async function getStaffDashboard(config, userId, staff) {
   })
   if (assignedComplaintIds) complaintQuery.set('id', `in.(${assignedComplaintIds.join(',')})`)
   const complaintPath = `/rest/v1/complaints?${complaintQuery}`
-  const complaints = isMainAdministrator
-    ? await listAllPages(config, complaintPath)
-    : await request(config, complaintPath)
+  let complaints
+  try {
+    complaints = isMainAdministrator
+      ? await listAllPages(config, complaintPath)
+      : await request(config, complaintPath)
+  } catch (error) {
+    if (!/column\s+complaints\.[a-z_]+\s+does not exist/i.test(error.message)) throw error
+    const legacyQuery = new URLSearchParams({
+      select: 'id,department_id,ward_id,title,description,category,severity,status,latitude,longitude,photo_path,created_at,updated_at',
+      or: filter,
+      order: 'created_at.desc',
+      limit: '500',
+    })
+    if (assignedComplaintIds) legacyQuery.set('id', `in.(${assignedComplaintIds.join(',')})`)
+    const legacyPath = `/rest/v1/complaints?${legacyQuery}`
+    complaints = isMainAdministrator
+      ? await listAllPages(config, legacyPath)
+      : await request(config, legacyPath)
+  }
   if (!complaints.length) return { staff: dashboardStaff, complaints, staffOptions, departments, wards, stats: emptyStats() }
   const complaintBatches = []
   for (let index = 0; index < complaints.length; index += 200) {
