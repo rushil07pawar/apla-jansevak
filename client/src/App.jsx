@@ -1171,8 +1171,8 @@ function StaffDashboard({ administratorOnly = false }) {
           <Link to="/staff/management?section=directory#ward-management">Ward Management</Link>
           <a href="#admin-reports">Reports and Analytics</a>
           <Link to="/staff/management?section=directory#user-management">User Management</Link>
-          <Link to="/staff/management?section=audit">Audit Logs</Link>
-          <Link to="/staff/management?section=settings">System Settings</Link>
+          <Link to="/staff/management?section=audit#audit-logs">Audit Logs</Link>
+          <Link to="/staff/management?section=settings#system-settings">System Settings</Link>
         </nav>}
         <dl className="details-list" id={administratorOnly ? 'admin-overview' : undefined}>
           <div><dt>Staff member</dt><dd>{state.staff.full_name_mr || state.staff.full_name_en || state.staff.staff_id || 'Municipal staff'}</dd></div>
@@ -1294,6 +1294,8 @@ const STAFF_ROLE_LABELS = {
 
 function StaffManagement() {
   const [managementSearchParams] = useSearchParams()
+  const managementLocation = useLocation()
+  const navigateManagement = useNavigate()
   const requestedSection = managementSearchParams.get('section')
   const [state, setState] = useState({ status: 'loading', departments: [], designations: [], wards: [], staff: [], logs: [], settings: [], reportingOfficers: [] })
   const [profile, setProfile] = useState(emptyStaffProfile)
@@ -1336,10 +1338,19 @@ function StaffManagement() {
   }, [])
 
   useEffect(() => {
-    if (state.status !== 'loaded' || !window.location.hash) return
-    const target = document.getElementById(window.location.hash.slice(1))
-    target?.scrollIntoView({ block: 'start' })
-  }, [state.status, tab])
+    const nextTab = ['settings', 'audit'].includes(requestedSection) ? requestedSection : 'directory'
+    setTab(nextTab)
+  }, [requestedSection])
+
+  useEffect(() => {
+    if (state.status !== 'loaded') return
+    const hash = managementLocation.hash.slice(1)
+    if (!hash) return
+    const timeoutId = window.setTimeout(() => {
+      document.getElementById(hash)?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+    }, 80)
+    return () => window.clearTimeout(timeoutId)
+  }, [state.status, tab, managementLocation.hash])
 
   function editStaff(row) {
     setEditingId(row.user_id)
@@ -1683,7 +1694,7 @@ function StaffManagement() {
     <Layout>
       <section className="management-page">
         <header className="management-heading" id="staff-management"><div><p className="eyebrow">Restricted administrator access</p><h1>Department and Staff Management</h1><p>Only the Main System Administrator can manage accounts, reporting relationships, wards, and permissions.</p></div><button className="button button-secondary" type="button" onClick={() => window.location.assign('/admin-dashboard')}>Administrator dashboard</button></header>
-        <div className="management-tabs" aria-label="Staff management sections"><button type="button" aria-pressed={tab === 'directory'} onClick={() => setTab('directory')}>Departments and staff</button><button type="button" aria-pressed={tab === 'settings'} onClick={() => setTab('settings')}>System settings</button><button type="button" aria-pressed={tab === 'audit'} onClick={() => setTab('audit')}>Audit log</button></div>
+        <div className="management-tabs" aria-label="Staff management sections"><button type="button" aria-pressed={tab === 'directory'} onClick={() => navigateManagement('/staff/management?section=directory#staff-management')}>Departments and staff</button><button type="button" aria-pressed={tab === 'settings'} onClick={() => navigateManagement('/staff/management?section=settings#system-settings')}>System settings</button><button type="button" aria-pressed={tab === 'audit'} onClick={() => navigateManagement('/staff/management?section=audit#audit-logs')}>Audit log</button></div>
         {message && <p className="notice" role="status">{message}</p>}
         {tab === 'directory' ? <>
           <section className="form-card staff-editor" id="department-management">
@@ -1755,7 +1766,7 @@ function StaffManagement() {
             return <section className="department-card" key={department.id}><h2>{department.name_mr}</h2><p>{department.name}</p>{rows.length ? renderHierarchy(rows) : <p className="field-hint">No directory entries match this filter. Add staff only from a verified official source.</p>}</section>
           })}{!departmentFilter && state.staff.filter(row => row.is_main_system_admin).map(row => <section className="department-card" key={row.user_id}><h2>Global Main System Administrator</h2><article className="directory-person"><div><strong>{row.full_name_mr || row.full_name_en || 'Name not recorded'}</strong><small>{row.designation_mr || row.designation_en || 'Developer / Main System Administrator'}</small><small>No department · All wards</small><small>Login mobile: {row.mobile_e164}</small></div><span className={row.active && row.approved ? 'staff-status status-active' : 'staff-status'}>{row.active && row.approved ? 'Active' : 'Inactive'}</span></article></section>)}</div>
         </> : tab === 'settings' ? <>
-          <form className="form-card staff-editor" onSubmit={submitSystemSetting}>
+          <form className="form-card staff-editor" id="system-settings" onSubmit={submitSystemSetting}>
             <h2>{editingSystemSettingKey ? 'Edit system setting' : 'Add system setting'}</h2>
             <p className="field-hint">Settings are JSON values visible to administrators. Never store passwords, API keys, or other secrets here.</p>
             <div className="management-form-grid">
@@ -1766,7 +1777,7 @@ function StaffManagement() {
             <div className="editor-actions"><button className="button button-primary" type="submit" disabled={busy || !systemSetting.key || !systemSetting.value.trim()}>{busy ? 'Saving…' : editingSystemSettingKey ? 'Save setting' : 'Add setting'}</button>{editingSystemSettingKey && <button className="button button-secondary" type="button" onClick={cancelSystemSettingEdit}>Cancel</button>}</div>
           </form>
           <section className="audit-list"><h2>Configured settings</h2>{state.settings.length ? state.settings.map(setting => <article key={setting.key}><strong>{setting.key}</strong><span>{setting.description || 'No description'}</span><time>Updated {new Date(setting.updated_at).toLocaleString()}</time><pre>{JSON.stringify(setting.value, null, 2)}</pre><div className="directory-actions"><button type="button" className="text-button" disabled={busy} onClick={() => editSystemSetting(setting)}>Edit</button><button type="button" className="text-button" disabled={busy} onClick={() => removeSystemSetting(setting)}>Delete</button></div></article>) : <p>No system settings configured.</p>}</section>
-        </> : <section className="audit-list"><h2>Recent administrative changes</h2>{state.logs.length ? state.logs.map(log => <article key={log.id}><strong>{log.action}</strong><span>{log.target_type} {log.target_id || ''}</span><time>{new Date(log.created_at).toLocaleString()}</time><pre>{JSON.stringify(log.details, null, 2)}</pre></article>) : <p>No audit events recorded.</p>}</section>}
+        </> : <section className="audit-list" id="audit-logs"><h2>Recent administrative changes</h2>{state.logs.length ? state.logs.map(log => <article key={log.id}><strong>{log.action}</strong><span>{log.target_type} {log.target_id || ''}</span><time>{new Date(log.created_at).toLocaleString()}</time><pre>{JSON.stringify(log.details, null, 2)}</pre></article>) : <p>No audit events recorded.</p>}</section>}
       </section>
     </Layout>
   )
