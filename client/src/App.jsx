@@ -1822,17 +1822,17 @@ function AppRoutes() {
       <Route path="/admin-register" element={<AdminSetup />} />
       <Route path="/admin-setup" element={<Navigate to="/admin-register" replace />} />
       <Route path="/staff/dashboard" element={<StaffDashboard />} />
-      <Route path="/admin-dashboard" element={<RequireMainAdministrator><StaffDashboard administratorOnly section="overview" /></RequireMainAdministrator>} />
-      <Route path="/admin-dashboard/complaints" element={<RequireMainAdministrator><StaffDashboard administratorOnly section="complaints" /></RequireMainAdministrator>} />
-      <Route path="/admin-dashboard/reports" element={<RequireMainAdministrator><StaffDashboard administratorOnly section="reports" /></RequireMainAdministrator>} />
-      <Route path="/admin-dashboard/staff" element={<RequireMainAdministrator><StaffManagement initialTab="directory" initialHash="staff-management" /></RequireMainAdministrator>} />
-      <Route path="/admin-dashboard/departments" element={<RequireMainAdministrator><StaffManagement initialTab="directory" initialHash="department-management" /></RequireMainAdministrator>} />
-      <Route path="/admin-dashboard/wards" element={<RequireMainAdministrator><StaffManagement initialTab="directory" initialHash="ward-management" /></RequireMainAdministrator>} />
-      <Route path="/admin-dashboard/users" element={<RequireMainAdministrator><StaffManagement initialTab="directory" initialHash="user-management" /></RequireMainAdministrator>} />
-      <Route path="/admin-dashboard/audit-logs" element={<RequireMainAdministrator><StaffManagement initialTab="audit" initialHash="audit-logs" /></RequireMainAdministrator>} />
-      <Route path="/admin-dashboard/settings" element={<RequireMainAdministrator><StaffManagement initialTab="settings" initialHash="system-settings" /></RequireMainAdministrator>} />
+      <Route path="/admin-dashboard" element={<StaffDashboard administratorOnly section="overview" />} />
+      <Route path="/admin-dashboard/complaints" element={<StaffDashboard administratorOnly section="complaints" />} />
+      <Route path="/admin-dashboard/reports" element={<StaffDashboard administratorOnly section="reports" />} />
+      <Route path="/admin-dashboard/staff" element={<StaffManagement initialTab="directory" initialHash="staff-management" />} />
+      <Route path="/admin-dashboard/departments" element={<StaffManagement initialTab="directory" initialHash="department-management" />} />
+      <Route path="/admin-dashboard/wards" element={<StaffManagement initialTab="directory" initialHash="ward-management" />} />
+      <Route path="/admin-dashboard/users" element={<StaffManagement initialTab="directory" initialHash="user-management" />} />
+      <Route path="/admin-dashboard/audit-logs" element={<StaffManagement initialTab="audit" initialHash="audit-logs" />} />
+      <Route path="/admin-dashboard/settings" element={<StaffManagement initialTab="settings" initialHash="system-settings" />} />
       <Route path="/nagarsevak/dashboard" element={<NagarsevakDashboard />} />
-      <Route path="/staff/management" element={<RequireMainAdministrator><StaffManagement /></RequireMainAdministrator>} />
+      <Route path="/staff/management" element={<StaffManagement />} />
       <Route path="/complaints/new" element={<RequireCitizen><ComplaintForm /></RequireCitizen>} />
       <Route path="/complaints/:id" element={<RequireCitizen><ComplaintDetails /></RequireCitizen>} />
       <Route path="/report" element={<Navigate to="/complaints/new" replace />} />
