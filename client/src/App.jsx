@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { BrowserRouter, Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { ArrowRight, CheckCircle2, Eye, EyeOff, ImagePlus, LogIn, MapPin, RefreshCw, Search, ShieldCheck, UserPlus } from 'lucide-react'
 import { CircleMarker, MapContainer, TileLayer, useMapEvents } from 'react-leaflet'
 import exifr from 'exifr'
@@ -555,6 +555,30 @@ function RequireCitizen({ children }) {
   return children
 }
 
+function RequireMainAdministrator({ children }) {
+  const location = useLocation()
+  const [state, setState] = useState({ status: 'loading' })
+
+  useEffect(() => {
+    let active = true
+    getAdminDashboard()
+      .then(data => {
+        if (!active) return
+        if (data.staff?.is_main_system_admin !== true || data.staff?.role !== 'administrator') {
+          setState({ status: 'unauthorized' })
+          return
+        }
+        setState({ status: 'authorized' })
+      })
+      .catch(() => { if (active) setState({ status: 'unauthorized' }) })
+    return () => { active = false }
+  }, [location.pathname])
+
+  if (state.status === 'loading') return <LoadingPage text="Verifying Main System Administrator access…" />
+  if (state.status === 'unauthorized') return <Navigate to="/admin-login" replace />
+  return children
+}
+
 function LocationPicker({ coordinates, onPick }) {
   useMapEvents({
     click(event) {
@@ -1069,7 +1093,7 @@ function NagarsevakDashboard() {
   )
 }
 
-function StaffDashboard({ administratorOnly = false }) {
+function StaffDashboard({ administratorOnly = false, section = 'overview' }) {
   const [state, setState] = useState({ status: 'loading' })
   const [onlyAssigned, setOnlyAssigned] = useState(false)
   const navigate = useNavigate()
@@ -1159,20 +1183,24 @@ function StaffDashboard({ administratorOnly = false }) {
     <Layout>
       <section className="details-card staff-dashboard">
         <p className="eyebrow">{administratorOnly ? 'Global administrator access' : 'Authorized staff dashboard'}</p>
-        <h1>{administratorOnly ? 'Main System Administrator Dashboard' : 'Complaint Work Queue'}</h1>
+        <h1>{administratorOnly
+          ? section === 'complaints' ? 'Complete Complaint Management'
+            : section === 'reports' ? 'Administrative Reports and Analytics'
+            : 'Main System Administrator Dashboard'
+          : 'Complaint Work Queue'}</h1>
         <p>{administratorOnly
           ? 'Global access to departments, wards, complaints, and staff administration is verified by the server and database.'
           : 'Complaint records are limited by your active department, ward, and database-authorized permissions.'}</p>
         {administratorOnly && <nav className="admin-console-nav" aria-label="Administrator sections">
-          <a href="#admin-overview">Overview</a>
-          <a href="#all-complaints">All Complaints</a>
-          <Link to="/staff/management?section=directory#staff-management">Staff Management</Link>
-          <Link to="/staff/management?section=directory#department-management">Department Management</Link>
-          <Link to="/staff/management?section=directory#ward-management">Ward Management</Link>
-          <a href="#admin-reports">Reports and Analytics</a>
-          <Link to="/staff/management?section=directory#user-management">User Management</Link>
-          <Link to="/staff/management?section=audit#audit-logs">Audit Logs</Link>
-          <Link to="/staff/management?section=settings#system-settings">System Settings</Link>
+          <NavLink to="/admin-dashboard" end>Overview</NavLink>
+          <NavLink to="/admin-dashboard/complaints">All Complaints</NavLink>
+          <NavLink to="/admin-dashboard/staff">Staff Management</NavLink>
+          <NavLink to="/admin-dashboard/departments">Department Management</NavLink>
+          <NavLink to="/admin-dashboard/wards">Ward Management</NavLink>
+          <NavLink to="/admin-dashboard/reports">Reports and Analytics</NavLink>
+          <NavLink to="/admin-dashboard/users">User Management</NavLink>
+          <NavLink to="/admin-dashboard/audit-logs">Audit Logs</NavLink>
+          <NavLink to="/admin-dashboard/settings">System Settings</NavLink>
         </nav>}
         <dl className="details-list" id={administratorOnly ? 'admin-overview' : undefined}>
           <div><dt>Staff member</dt><dd>{state.staff.full_name_mr || state.staff.full_name_en || state.staff.staff_id || 'Municipal staff'}</dd></div>
@@ -1292,11 +1320,11 @@ const STAFF_ROLE_LABELS = {
   staff: 'Staff (legacy)',
 }
 
-function StaffManagement() {
+function StaffManagement({ initialTab = null, initialHash = '' }) {
   const [managementSearchParams] = useSearchParams()
   const managementLocation = useLocation()
   const navigateManagement = useNavigate()
-  const requestedSection = managementSearchParams.get('section')
+  const requestedSection = initialTab || managementSearchParams.get('section')
   const [state, setState] = useState({ status: 'loading', departments: [], designations: [], wards: [], staff: [], logs: [], settings: [], reportingOfficers: [] })
   const [profile, setProfile] = useState(emptyStaffProfile)
   const [designationProfile, setDesignationProfile] = useState(emptyDesignationProfile)
@@ -1344,13 +1372,13 @@ function StaffManagement() {
 
   useEffect(() => {
     if (state.status !== 'loaded') return
-    const hash = managementLocation.hash.slice(1)
+    const hash = (managementLocation.hash || (initialHash ? `#${initialHash}` : '')).slice(1)
     if (!hash) return
     const timeoutId = window.setTimeout(() => {
       document.getElementById(hash)?.scrollIntoView({ block: 'start', behavior: 'smooth' })
     }, 80)
     return () => window.clearTimeout(timeoutId)
-  }, [state.status, tab, managementLocation.hash])
+  }, [state.status, tab, managementLocation.hash, initialHash])
 
   function editStaff(row) {
     setEditingId(row.user_id)
@@ -1693,7 +1721,7 @@ function StaffManagement() {
   return (
     <Layout>
       <section className="management-page">
-        <header className="management-heading" id="staff-management"><div><p className="eyebrow">Restricted administrator access</p><h1>Department and Staff Management</h1><p>Only the Main System Administrator can manage accounts, reporting relationships, wards, and permissions.</p></div><button className="button button-secondary" type="button" onClick={() => window.location.assign('/admin-dashboard')}>Administrator dashboard</button></header>
+        <header className="management-heading" id="staff-management"><div><p className="eyebrow">Restricted administrator access</p><h1>{initialHash === 'department-management' ? 'Department and Designation Management' : initialHash === 'ward-management' ? 'Ward Management' : initialHash === 'user-management' ? 'Citizen and User Management' : initialTab === 'audit' ? 'System Audit Logs' : initialTab === 'settings' ? 'System Configuration' : 'Staff Account and Hierarchy Management'}</h1><p>Only the Main System Administrator can manage accounts, reporting relationships, wards, and permissions.</p></div><button className="button button-secondary" type="button" onClick={() => navigateManagement('/admin-dashboard')}>Administrator dashboard</button></header>
         <div className="management-tabs" aria-label="Staff management sections"><button type="button" aria-pressed={tab === 'directory'} onClick={() => navigateManagement('/staff/management?section=directory#staff-management')}>Departments and staff</button><button type="button" aria-pressed={tab === 'settings'} onClick={() => navigateManagement('/staff/management?section=settings#system-settings')}>System settings</button><button type="button" aria-pressed={tab === 'audit'} onClick={() => navigateManagement('/staff/management?section=audit#audit-logs')}>Audit log</button></div>
         {message && <p className="notice" role="status">{message}</p>}
         {tab === 'directory' ? <>
@@ -1794,13 +1822,22 @@ function AppRoutes() {
       <Route path="/admin-register" element={<AdminSetup />} />
       <Route path="/admin-setup" element={<Navigate to="/admin-register" replace />} />
       <Route path="/staff/dashboard" element={<StaffDashboard />} />
-      <Route path="/admin-dashboard" element={<StaffDashboard administratorOnly />} />
+      <Route path="/admin-dashboard" element={<RequireMainAdministrator><StaffDashboard administratorOnly section="overview" /></RequireMainAdministrator>} />
+      <Route path="/admin-dashboard/complaints" element={<RequireMainAdministrator><StaffDashboard administratorOnly section="complaints" /></RequireMainAdministrator>} />
+      <Route path="/admin-dashboard/reports" element={<RequireMainAdministrator><StaffDashboard administratorOnly section="reports" /></RequireMainAdministrator>} />
+      <Route path="/admin-dashboard/staff" element={<RequireMainAdministrator><StaffManagement initialTab="directory" initialHash="staff-management" /></RequireMainAdministrator>} />
+      <Route path="/admin-dashboard/departments" element={<RequireMainAdministrator><StaffManagement initialTab="directory" initialHash="department-management" /></RequireMainAdministrator>} />
+      <Route path="/admin-dashboard/wards" element={<RequireMainAdministrator><StaffManagement initialTab="directory" initialHash="ward-management" /></RequireMainAdministrator>} />
+      <Route path="/admin-dashboard/users" element={<RequireMainAdministrator><StaffManagement initialTab="directory" initialHash="user-management" /></RequireMainAdministrator>} />
+      <Route path="/admin-dashboard/audit-logs" element={<RequireMainAdministrator><StaffManagement initialTab="audit" initialHash="audit-logs" /></RequireMainAdministrator>} />
+      <Route path="/admin-dashboard/settings" element={<RequireMainAdministrator><StaffManagement initialTab="settings" initialHash="system-settings" /></RequireMainAdministrator>} />
       <Route path="/nagarsevak/dashboard" element={<NagarsevakDashboard />} />
-      <Route path="/staff/management" element={<StaffManagement />} />
+      <Route path="/staff/management" element={<RequireMainAdministrator><StaffManagement /></RequireMainAdministrator>} />
       <Route path="/complaints/new" element={<RequireCitizen><ComplaintForm /></RequireCitizen>} />
       <Route path="/complaints/:id" element={<RequireCitizen><ComplaintDetails /></RequireCitizen>} />
       <Route path="/report" element={<Navigate to="/complaints/new" replace />} />
       <Route path="/track" element={<RequireCitizen><TrackComplaint /></RequireCitizen>} />
+      <Route path="/admin-dashboard/*" element={<Navigate to="/admin-dashboard" replace />} />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   )

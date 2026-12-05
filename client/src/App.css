@@ -846,7 +846,8 @@
   text-decoration: none;
 }
 
-.admin-console-nav a:hover {
+.admin-console-nav a:hover,
+.admin-console-nav a.active {
   border-color: var(--green);
   background: #f8fbf8;
 }
