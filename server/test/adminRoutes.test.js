@@ -4,9 +4,9 @@ import { test } from 'node:test'
 
 const appPath = new URL('../../client/src/App.jsx', import.meta.url)
 
-test('administrator routes use real paths and authorization wrapper', async () => {
+test('administrator routes use real paths and the administrator authorization wrapper', async () => {
   const source = await readFile(appPath, 'utf8')
-  for (const route of [
+  const routes = [
     '/admin-dashboard',
     '/admin-dashboard/complaints',
     '/admin-dashboard/staff',
@@ -16,10 +16,12 @@ test('administrator routes use real paths and authorization wrapper', async () =
     '/admin-dashboard/users',
     '/admin-dashboard/audit-logs',
     '/admin-dashboard/settings',
-  ]) {
-    assert.match(source, new RegExp(route.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+  ]
+  for (const route of routes) {
+    const escapedRoute = route.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    assert.match(source, new RegExp(`<Route path="${escapedRoute}" element=\\{<RequireMainAdministrator>`))
   }
-  assert.match(source, /RequireMainAdministrator/)
+  assert.match(source, /<Route path="\/staff\/management" element=\{<RequireMainAdministrator>/)
   assert.match(source, /<NavLink to="\/admin-dashboard" end>/)
   assert.match(source, /path="\/admin-dashboard\/\*"/)
 })

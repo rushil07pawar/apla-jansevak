@@ -1722,7 +1722,7 @@ function StaffManagement({ initialTab = null, initialHash = '' }) {
     <Layout>
       <section className="management-page">
         <header className="management-heading" id="staff-management"><div><p className="eyebrow">Restricted administrator access</p><h1>{initialHash === 'department-management' ? 'Department and Designation Management' : initialHash === 'ward-management' ? 'Ward Management' : initialHash === 'user-management' ? 'Citizen and User Management' : initialTab === 'audit' ? 'System Audit Logs' : initialTab === 'settings' ? 'System Configuration' : 'Staff Account and Hierarchy Management'}</h1><p>Only the Main System Administrator can manage accounts, reporting relationships, wards, and permissions.</p></div><button className="button button-secondary" type="button" onClick={() => navigateManagement('/admin-dashboard')}>Administrator dashboard</button></header>
-        <div className="management-tabs" aria-label="Staff management sections"><button type="button" aria-pressed={tab === 'directory'} onClick={() => navigateManagement('/staff/management?section=directory#staff-management')}>Departments and staff</button><button type="button" aria-pressed={tab === 'settings'} onClick={() => navigateManagement('/staff/management?section=settings#system-settings')}>System settings</button><button type="button" aria-pressed={tab === 'audit'} onClick={() => navigateManagement('/staff/management?section=audit#audit-logs')}>Audit log</button></div>
+        <div className="management-tabs" aria-label="Staff management sections"><button type="button" aria-pressed={tab === 'directory'} onClick={() => navigateManagement('/admin-dashboard/staff#staff-management')}>Departments and staff</button><button type="button" aria-pressed={tab === 'settings'} onClick={() => navigateManagement('/admin-dashboard/settings#system-settings')}>System settings</button><button type="button" aria-pressed={tab === 'audit'} onClick={() => navigateManagement('/admin-dashboard/audit-logs#audit-logs')}>Audit log</button></div>
         {message && <p className="notice" role="status">{message}</p>}
         {tab === 'directory' ? <>
           <section className="form-card staff-editor" id="department-management">
@@ -1822,17 +1822,17 @@ function AppRoutes() {
       <Route path="/admin-register" element={<AdminSetup />} />
       <Route path="/admin-setup" element={<Navigate to="/admin-register" replace />} />
       <Route path="/staff/dashboard" element={<StaffDashboard />} />
-      <Route path="/admin-dashboard" element={<StaffDashboard administratorOnly section="overview" />} />
-      <Route path="/admin-dashboard/complaints" element={<StaffDashboard administratorOnly section="complaints" />} />
-      <Route path="/admin-dashboard/reports" element={<StaffDashboard administratorOnly section="reports" />} />
-      <Route path="/admin-dashboard/staff" element={<StaffManagement initialTab="directory" initialHash="staff-management" />} />
-      <Route path="/admin-dashboard/departments" element={<StaffManagement initialTab="directory" initialHash="department-management" />} />
-      <Route path="/admin-dashboard/wards" element={<StaffManagement initialTab="directory" initialHash="ward-management" />} />
-      <Route path="/admin-dashboard/users" element={<StaffManagement initialTab="directory" initialHash="user-management" />} />
-      <Route path="/admin-dashboard/audit-logs" element={<StaffManagement initialTab="audit" initialHash="audit-logs" />} />
-      <Route path="/admin-dashboard/settings" element={<StaffManagement initialTab="settings" initialHash="system-settings" />} />
+      <Route path="/admin-dashboard" element={<RequireMainAdministrator><StaffDashboard administratorOnly section="overview" /></RequireMainAdministrator>} />
+      <Route path="/admin-dashboard/complaints" element={<RequireMainAdministrator><StaffDashboard administratorOnly section="complaints" /></RequireMainAdministrator>} />
+      <Route path="/admin-dashboard/reports" element={<RequireMainAdministrator><StaffDashboard administratorOnly section="reports" /></RequireMainAdministrator>} />
+      <Route path="/admin-dashboard/staff" element={<RequireMainAdministrator><StaffManagement initialTab="directory" initialHash="staff-management" /></RequireMainAdministrator>} />
+      <Route path="/admin-dashboard/departments" element={<RequireMainAdministrator><StaffManagement initialTab="directory" initialHash="department-management" /></RequireMainAdministrator>} />
+      <Route path="/admin-dashboard/wards" element={<RequireMainAdministrator><StaffManagement initialTab="directory" initialHash="ward-management" /></RequireMainAdministrator>} />
+      <Route path="/admin-dashboard/users" element={<RequireMainAdministrator><StaffManagement initialTab="directory" initialHash="user-management" /></RequireMainAdministrator>} />
+      <Route path="/admin-dashboard/audit-logs" element={<RequireMainAdministrator><StaffManagement initialTab="audit" initialHash="audit-logs" /></RequireMainAdministrator>} />
+      <Route path="/admin-dashboard/settings" element={<RequireMainAdministrator><StaffManagement initialTab="settings" initialHash="system-settings" /></RequireMainAdministrator>} />
       <Route path="/nagarsevak/dashboard" element={<NagarsevakDashboard />} />
-      <Route path="/staff/management" element={<StaffManagement />} />
+      <Route path="/staff/management" element={<RequireMainAdministrator><StaffManagement /></RequireMainAdministrator>} />
       <Route path="/complaints/new" element={<RequireCitizen><ComplaintForm /></RequireCitizen>} />
       <Route path="/complaints/:id" element={<RequireCitizen><ComplaintDetails /></RequireCitizen>} />
       <Route path="/report" element={<Navigate to="/complaints/new" replace />} />

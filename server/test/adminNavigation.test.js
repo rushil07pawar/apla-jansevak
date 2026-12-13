@@ -17,7 +17,8 @@ test('administrator management navigation includes all named targets and tabs', 
   ]) {
     assert.match(source, new RegExp(target))
   }
-  assert.match(source, /section=audit#audit-logs/)
-  assert.match(source, /section=settings#system-settings/)
+  assert.match(source, /navigateManagement\('\/admin-dashboard\/staff#staff-management'\)/)
+  assert.match(source, /navigateManagement\('\/admin-dashboard\/settings#system-settings'\)/)
+  assert.match(source, /navigateManagement\('\/admin-dashboard\/audit-logs#audit-logs'\)/)
   assert.match(source, /setTab\(nextTab\)/)
 })
