@@ -15,6 +15,9 @@ function configuredFrontendOrigins() {
     .map(value => value.trim())
     .filter(Boolean)
   const origins = new Set()
+  if (process.env.NODE_ENV !== 'production') {
+    origins.add('http://127.0.0.1:5173')
+  }
   for (const value of configured) {
     try {
       origins.add(new URL(value).origin)
