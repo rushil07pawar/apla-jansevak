@@ -4,24 +4,24 @@ import { test } from 'node:test'
 
 const appPath = new URL('../../client/src/App.jsx', import.meta.url)
 
-test('administrator routes use real paths and the administrator authorization wrapper', async () => {
+test('administrator routes use one protected parent and nested child paths', async () => {
   const source = await readFile(appPath, 'utf8')
-  const routes = [
-    '/admin-dashboard',
-    '/admin-dashboard/complaints',
-    '/admin-dashboard/staff',
-    '/admin-dashboard/departments',
-    '/admin-dashboard/wards',
-    '/admin-dashboard/reports',
-    '/admin-dashboard/users',
-    '/admin-dashboard/audit-logs',
-    '/admin-dashboard/settings',
-  ]
-  for (const route of routes) {
-    const escapedRoute = route.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    assert.match(source, new RegExp(`<Route path="${escapedRoute}" element=\\{<RequireMainAdministrator>`))
+  assert.match(source, /<Route path="\/admin-dashboard" element=\{<RequireMainAdministrator><AdminRouteLayout \/><\/RequireMainAdministrator>\}>/)
+  assert.match(source, /<Route index element=\{<StaffDashboard administratorOnly section="overview" \/>} \/>/)
+  for (const route of [
+    'complaints',
+    'staff',
+    'departments',
+    'wards',
+    'reports',
+    'users',
+    'audit-logs',
+    'settings',
+  ]) {
+    assert.match(source, new RegExp(`<Route path="${route}" element=`))
   }
+  assert.match(source, /<Outlet \/>/)
   assert.match(source, /<Route path="\/staff\/management" element=\{<RequireMainAdministrator>/)
   assert.match(source, /<NavLink to="\/admin-dashboard" end>/)
-  assert.match(source, /path="\/admin-dashboard\/\*"/)
+  assert.match(source, /<Route path="\*" element=\{<NotFound \/>} \/>/)
 })

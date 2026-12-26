@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
-import { BrowserRouter, Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
-import { ArrowRight, CheckCircle2, Eye, EyeOff, ImagePlus, LogIn, MapPin, RefreshCw, Search, ShieldCheck, UserPlus } from 'lucide-react'
+import { Component, createContext, useContext, useEffect, useRef, useState } from 'react'
+import { BrowserRouter, Link, NavLink, Navigate, Outlet, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { ArrowRight, CheckCircle2, Construction, Droplets, Eye, EyeOff, ImagePlus, Lightbulb, LogIn, MapPin, RefreshCw, Search, ShieldCheck, Trash2, Trees } from 'lucide-react'
 import { CircleMarker, MapContainer, TileLayer, useMapEvents } from 'react-leaflet'
 import exifr from 'exifr'
 import 'leaflet/dist/leaflet.css'
@@ -13,6 +13,7 @@ import './App.css'
 const complaintCategories = []
 
 const COPYRIGHT_YEAR = 2026
+const AdminShellContext = createContext(false)
 const registrationFields = [
   { name: 'fullName', label: 'Full name', type: 'text', autoComplete: 'name' },
   { name: 'username', label: 'Username', type: 'text', autoComplete: 'username' },
@@ -21,6 +22,13 @@ const registrationFields = [
   { name: 'email', label: 'Email address', type: 'email', autoComplete: 'email' },
   { name: 'password', label: 'Password', type: 'password', autoComplete: 'new-password' },
   { name: 'confirm', label: 'Confirm password', type: 'password', autoComplete: 'new-password' },
+]
+const civicServices = [
+  { title: 'Construction / Roads', description: 'Potholes, damaged roads and footpath issues.', Icon: Construction },
+  { title: 'Water Supply', description: 'Water shortage, leakage and drainage blockages.', Icon: Droplets },
+  { title: 'Cleaning / Swachhata', description: 'Waste collection and public sanitation concerns.', Icon: Trash2 },
+  { title: 'Electrical', description: 'Streetlights and other civic electrical issues.', Icon: Lightbulb },
+  { title: 'Garden / Udyan', description: 'Park maintenance and damaged trees.', Icon: Trees },
 ]
 
 function Brand() {
@@ -38,6 +46,7 @@ function Header() {
       <div className="header-inner">
         <Brand />
         <nav aria-label="Main navigation">
+          <Link className="nav-login" to="/login">Citizen login</Link>
           <Link className="nav-register" to="/register">Register as a citizen</Link>
         </nav>
       </div>
@@ -57,7 +66,10 @@ function Footer() {
   )
 }
 
-function Layout({ children, home = false }) {
+function Layout({ children, home = false, isAdminShell = false }) {
+  const insideAdminShell = useContext(AdminShellContext)
+  if (insideAdminShell && !isAdminShell) return children
+
   return (
     <div className={home ? 'app-shell home-shell' : 'app-shell'}>
       <Header />
@@ -76,9 +88,10 @@ function Home() {
           <h1>Your Voice, Our Responsibility.</h1>
           <p className="hero-lede">Report civic problems and help make your neighbourhood better.</p>
           <div className="hero-actions">
-            <Link className="button button-primary" to="/login">Citizen Login <ArrowRight size={18} /></Link>
-            <Link className="button button-secondary" to="/register"><UserPlus size={18} /> Register as a Citizen</Link>
+            <Link className="button button-primary" to="/complaints/new">Report an Issue <ArrowRight size={18} /></Link>
+            <Link className="button button-secondary" to="/track"><Search size={18} /> Track a Complaint</Link>
           </div>
+          <p className="hero-citizen-link">New to AplaJansevak? <Link to="/register">Create a citizen account</Link></p>
           <p className="hero-note"><ShieldCheck size={17} /> A citizen-first service for Bhiwandi</p>
         </div>
         <div className="hero-art" aria-hidden="true">
@@ -89,14 +102,43 @@ function Home() {
           <span className="art-ward">Ward 06</span>
         </div>
       </section>
+      <section className="civic-services" aria-labelledby="civic-services-title">
+        <div className="section-heading">
+          <p className="eyebrow">Civic services</p>
+          <h2 id="civic-services-title">What would you like to report?</h2>
+          <p>Choose from common neighbourhood concerns to get started.</p>
+        </div>
+        <div className="service-grid">
+          {civicServices.map(({ title, description, Icon }) => (
+            <article className="service-card" key={title}>
+              <span className="service-icon" aria-hidden="true"><Icon size={22} /></span>
+              <h3>{title}</h3>
+              <p>{description}</p>
+            </article>
+          ))}
+        </div>
+        <Link className="section-action" to="/complaints/new">Report a civic issue <ArrowRight size={17} /></Link>
+      </section>
+      <section className="how-it-works" aria-labelledby="how-it-works-title">
+        <div className="section-heading">
+          <p className="eyebrow">A simple process</p>
+          <h2 id="how-it-works-title">How it works</h2>
+          <p>Share a local concern and follow its progress from your citizen account.</p>
+        </div>
+        <ol className="steps-grid">
+          <li><span className="step-number">01</span><h3>Sign in or register</h3><p>Use your citizen account to access complaint services.</p></li>
+          <li><span className="step-number">02</span><h3>Tell us what happened</h3><p>Choose a category, describe the issue, and add its location and a photo.</p></li>
+          <li><span className="step-number">03</span><h3>Follow updates</h3><p>Return to your account to check the complaint status and updates.</p></li>
+        </ol>
+      </section>
       <section className="staff-access" aria-labelledby="staff-access-title">
         <div>
           <p className="eyebrow">Separate, authorized access</p>
-          <h2 id="staff-access-title">Municipal Staff Access</h2>
+          <h2 id="staff-access-title">Municipal Staff Portal</h2>
           <p>For authorized municipal officers and department staff.</p>
         </div>
         <div className="staff-access-actions">
-          <Link className="button button-staff" to="/staff-login">Staff Login <LogIn size={18} /></Link>
+          <Link className="button button-staff" to="/staff-login">Municipal Staff Login <LogIn size={18} /></Link>
           <Link className="admin-login-link" to="/admin-login">Administrator Login</Link>
         </div>
       </section>
@@ -556,8 +598,8 @@ function RequireCitizen({ children }) {
 }
 
 function RequireMainAdministrator({ children }) {
-  const location = useLocation()
   const [state, setState] = useState({ status: 'loading' })
+  const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
     let active = true
@@ -570,13 +612,93 @@ function RequireMainAdministrator({ children }) {
         }
         setState({ status: 'authorized' })
       })
-      .catch(() => { if (active) setState({ status: 'unauthorized' }) })
+      .catch(error => {
+        if (!active) return
+        if (error.status === 401 || error.status === 403) {
+          setState({ status: 'unauthorized' })
+          return
+        }
+        setState({ status: 'error', message: error.message || 'Unable to verify administrator access.' })
+      })
     return () => { active = false }
-  }, [location.pathname])
+  }, [attempt])
 
   if (state.status === 'loading') return <LoadingPage text="Verifying Main System Administrator access…" />
   if (state.status === 'unauthorized') return <Navigate to="/admin-login" replace />
+  if (state.status === 'error') return <Layout><section className="result-card"><p className="eyebrow">Administrator access</p><h1>Access could not be verified</h1><p className="notice notice-error" role="alert">{state.message}</p><button className="button button-secondary" type="button" onClick={() => setAttempt(value => value + 1)}>Retry</button></section></Layout>
   return children
+}
+
+class AdminPageErrorBoundary extends Component {
+  state = { hasError: false }
+
+  static getDerivedStateFromError() {
+    return { hasError: true }
+  }
+
+  componentDidCatch(error, info) {
+    console.error('Administrator subpage render failed.', {
+      errorName: error.name,
+      componentStack: info.componentStack,
+    })
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <section className="result-card" role="alert">
+          <p className="eyebrow">Administrator page</p>
+          <h1>This page could not be displayed</h1>
+          <p className="notice notice-error">A rendering error occurred. Your administrator navigation is still available; retry this page or choose another section.</p>
+          <button className="button button-secondary" type="button" onClick={() => this.setState({ hasError: false })}>Retry</button>
+        </section>
+      )
+    }
+    return this.props.children
+  }
+}
+
+function AdminNavigation() {
+  return (
+    <nav className="admin-console-nav" aria-label="Administrator sections">
+      <NavLink to="/admin-dashboard" end>Overview</NavLink>
+      <NavLink to="/admin-dashboard/complaints">All Complaints</NavLink>
+      <NavLink to="/admin-dashboard/staff">Staff Management</NavLink>
+      <NavLink to="/admin-dashboard/departments">Department Management</NavLink>
+      <NavLink to="/admin-dashboard/wards">Ward Management</NavLink>
+      <NavLink to="/admin-dashboard/reports">Reports and Analytics</NavLink>
+      <NavLink to="/admin-dashboard/users">User Management</NavLink>
+      <NavLink to="/admin-dashboard/audit-logs">Audit Logs</NavLink>
+      <NavLink to="/admin-dashboard/settings">System Settings</NavLink>
+    </nav>
+  )
+}
+
+function AdminRouteLayout() {
+  const { pathname } = useLocation()
+  return (
+    <AdminShellContext.Provider value={true}>
+      <Layout isAdminShell>
+        <AdminNavigation />
+        <AdminPageErrorBoundary key={pathname}>
+          <Outlet />
+        </AdminPageErrorBoundary>
+      </Layout>
+    </AdminShellContext.Provider>
+  )
+}
+
+function NotFound() {
+  return (
+    <Layout>
+      <section className="result-card">
+        <p className="eyebrow">Page not found</p>
+        <h1>We could not find that page</h1>
+        <p>The address may be incorrect or the page may have moved.</p>
+        <Link className="button button-secondary" to="/">Return to the home page</Link>
+      </section>
+    </Layout>
+  )
 }
 
 function LocationPicker({ coordinates, onPick }) {
@@ -1096,6 +1218,7 @@ function NagarsevakDashboard() {
 function StaffDashboard({ administratorOnly = false, section = 'overview' }) {
   const [state, setState] = useState({ status: 'loading' })
   const [onlyAssigned, setOnlyAssigned] = useState(false)
+  const [attempt, setAttempt] = useState(0)
   const navigate = useNavigate()
 
   useEffect(() => {
@@ -1119,7 +1242,7 @@ function StaffDashboard({ administratorOnly = false, section = 'overview' }) {
         if (active) setState({ status: 'error', message: error.message || 'Unable to verify staff authorization.' })
       })
     return () => { active = false }
-  }, [administratorOnly])
+  }, [administratorOnly, attempt])
 
   async function runAction(complaintId, action) {
     setState(current => ({ ...current, busyId: complaintId, actionMessage: '' }))
@@ -1170,10 +1293,12 @@ function StaffDashboard({ administratorOnly = false, section = 'overview' }) {
     return (
       <Layout>
         <section className="result-card">
-          <p className="eyebrow">Staff access</p>
-          <h1>Access could not be verified</h1>
+          <p className="eyebrow">{administratorOnly ? 'Administrator access' : 'Staff access'}</p>
+          <h1>{administratorOnly ? 'Dashboard data could not be loaded' : 'Access could not be verified'}</h1>
           <p className="notice notice-error" role="alert">{state.message}</p>
-          <button className="button button-secondary" type="button" onClick={async () => { await requireSupabase().auth.signOut(); navigate('/staff-login', { replace: true }) }}>Return to staff login</button>
+          {administratorOnly
+            ? <button className="button button-secondary" type="button" onClick={() => setAttempt(value => value + 1)}>Retry</button>
+            : <button className="button button-secondary" type="button" onClick={async () => { await requireSupabase().auth.signOut(); navigate('/staff-login', { replace: true }) }}>Return to staff login</button>}
         </section>
       </Layout>
     )
@@ -1191,17 +1316,6 @@ function StaffDashboard({ administratorOnly = false, section = 'overview' }) {
         <p>{administratorOnly
           ? 'Global access to departments, wards, complaints, and staff administration is verified by the server and database.'
           : 'Complaint records are limited by your active department, ward, and database-authorized permissions.'}</p>
-        {administratorOnly && <nav className="admin-console-nav" aria-label="Administrator sections">
-          <NavLink to="/admin-dashboard" end>Overview</NavLink>
-          <NavLink to="/admin-dashboard/complaints">All Complaints</NavLink>
-          <NavLink to="/admin-dashboard/staff">Staff Management</NavLink>
-          <NavLink to="/admin-dashboard/departments">Department Management</NavLink>
-          <NavLink to="/admin-dashboard/wards">Ward Management</NavLink>
-          <NavLink to="/admin-dashboard/reports">Reports and Analytics</NavLink>
-          <NavLink to="/admin-dashboard/users">User Management</NavLink>
-          <NavLink to="/admin-dashboard/audit-logs">Audit Logs</NavLink>
-          <NavLink to="/admin-dashboard/settings">System Settings</NavLink>
-        </nav>}
         <dl className="details-list" id={administratorOnly ? 'admin-overview' : undefined}>
           <div><dt>Staff member</dt><dd>{state.staff.full_name_mr || state.staff.full_name_en || state.staff.staff_id || 'Municipal staff'}</dd></div>
           <div><dt>Role</dt><dd>{state.staff.is_main_system_admin ? 'Main System Administrator' : STAFF_ROLE_LABELS[state.staff.role] || state.staff.role}</dd></div>
@@ -1663,7 +1777,7 @@ function StaffManagement({ initialTab = null, initialHash = '' }) {
   }
 
   if (state.status === 'loading') return <Layout><LoadingPage text="Verifying administrator access…" /></Layout>
-  if (state.status === 'error') return <Layout><section className="result-card"><p className="eyebrow">Staff administration</p><h1>Access could not be verified</h1><p className="notice notice-error" role="alert">{state.message}</p><Link className="button button-secondary" to="/staff/dashboard">Return to dashboard</Link></section></Layout>
+  if (state.status === 'error') return <Layout><section className="result-card"><p className="eyebrow">Administrator management</p><h1>Management data could not be loaded</h1><p className="notice notice-error" role="alert">{state.message}</p><button className="button button-secondary" type="button" onClick={load}>Retry</button></section></Layout>
 
   const query = search.trim().toLocaleLowerCase()
   const visibleStaff = state.staff.filter(row => {
@@ -1822,23 +1936,25 @@ function AppRoutes() {
       <Route path="/admin-register" element={<AdminSetup />} />
       <Route path="/admin-setup" element={<Navigate to="/admin-register" replace />} />
       <Route path="/staff/dashboard" element={<StaffDashboard />} />
-      <Route path="/admin-dashboard" element={<RequireMainAdministrator><StaffDashboard administratorOnly section="overview" /></RequireMainAdministrator>} />
-      <Route path="/admin-dashboard/complaints" element={<RequireMainAdministrator><StaffDashboard administratorOnly section="complaints" /></RequireMainAdministrator>} />
-      <Route path="/admin-dashboard/reports" element={<RequireMainAdministrator><StaffDashboard administratorOnly section="reports" /></RequireMainAdministrator>} />
-      <Route path="/admin-dashboard/staff" element={<RequireMainAdministrator><StaffManagement initialTab="directory" initialHash="staff-management" /></RequireMainAdministrator>} />
-      <Route path="/admin-dashboard/departments" element={<RequireMainAdministrator><StaffManagement initialTab="directory" initialHash="department-management" /></RequireMainAdministrator>} />
-      <Route path="/admin-dashboard/wards" element={<RequireMainAdministrator><StaffManagement initialTab="directory" initialHash="ward-management" /></RequireMainAdministrator>} />
-      <Route path="/admin-dashboard/users" element={<RequireMainAdministrator><StaffManagement initialTab="directory" initialHash="user-management" /></RequireMainAdministrator>} />
-      <Route path="/admin-dashboard/audit-logs" element={<RequireMainAdministrator><StaffManagement initialTab="audit" initialHash="audit-logs" /></RequireMainAdministrator>} />
-      <Route path="/admin-dashboard/settings" element={<RequireMainAdministrator><StaffManagement initialTab="settings" initialHash="system-settings" /></RequireMainAdministrator>} />
+      <Route path="/admin-dashboard" element={<RequireMainAdministrator><AdminRouteLayout /></RequireMainAdministrator>}>
+        <Route index element={<StaffDashboard administratorOnly section="overview" />} />
+        <Route path="complaints" element={<StaffDashboard administratorOnly section="complaints" />} />
+        <Route path="reports" element={<StaffDashboard administratorOnly section="reports" />} />
+        <Route path="staff" element={<StaffManagement initialTab="directory" initialHash="staff-management" />} />
+        <Route path="departments" element={<StaffManagement initialTab="directory" initialHash="department-management" />} />
+        <Route path="wards" element={<StaffManagement initialTab="directory" initialHash="ward-management" />} />
+        <Route path="users" element={<StaffManagement initialTab="directory" initialHash="user-management" />} />
+        <Route path="audit-logs" element={<StaffManagement initialTab="audit" initialHash="audit-logs" />} />
+        <Route path="settings" element={<StaffManagement initialTab="settings" initialHash="system-settings" />} />
+        <Route path="*" element={<NotFound />} />
+      </Route>
       <Route path="/nagarsevak/dashboard" element={<NagarsevakDashboard />} />
       <Route path="/staff/management" element={<RequireMainAdministrator><StaffManagement /></RequireMainAdministrator>} />
       <Route path="/complaints/new" element={<RequireCitizen><ComplaintForm /></RequireCitizen>} />
       <Route path="/complaints/:id" element={<RequireCitizen><ComplaintDetails /></RequireCitizen>} />
       <Route path="/report" element={<Navigate to="/complaints/new" replace />} />
       <Route path="/track" element={<RequireCitizen><TrackComplaint /></RequireCitizen>} />
-      <Route path="/admin-dashboard/*" element={<Navigate to="/admin-dashboard" replace />} />
-      <Route path="*" element={<Navigate to="/" replace />} />
+      <Route path="*" element={<NotFound />} />
     </Routes>
   )
 }

@@ -22,3 +22,25 @@ test('administrator management navigation includes all named targets and tabs', 
   assert.match(source, /navigateManagement\('\/admin-dashboard\/audit-logs#audit-logs'\)/)
   assert.match(source, /setTab\(nextTab\)/)
 })
+
+test('administrator pages share a protected nested layout and render child failures safely', async () => {
+  const source = await readFile(appPath, 'utf8')
+  assert.match(source, /<Route path="\/admin-dashboard" element=\{<RequireMainAdministrator><AdminRouteLayout \/><\/RequireMainAdministrator>\}>/)
+  for (const route of [
+    'complaints',
+    'staff',
+    'departments',
+    'wards',
+    'reports',
+    'users',
+    'audit-logs',
+    'settings',
+  ]) {
+    assert.match(source, new RegExp(`<Route path="${route}" element=`))
+  }
+  assert.match(source, /<AdminPageErrorBoundary key=\{pathname\}>\s*<Outlet \/>\s*<\/AdminPageErrorBoundary>/)
+  assert.match(source, /Administrator subpage render failed\./)
+  assert.match(source, /setState\(\{ hasError: false \}\)/)
+  assert.match(source, /error\.status === 401 \|\| error\.status === 403/)
+  assert.match(source, /state\.status === 'error'.*Retry/s)
+})

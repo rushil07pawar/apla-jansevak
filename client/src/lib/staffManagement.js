@@ -19,7 +19,10 @@ async function request(path, options = {}) {
     const details = [data.message, data.msg, data.details, data.hint, data.code, data.cleanupWarning, data.rollbackWarning]
       .filter(Boolean)
       .join(' — ')
-    throw new Error(details || `Request failed (${response.status}).`)
+    const requestError = new Error(details || `Request failed (${response.status}).`)
+    requestError.status = response.status
+    requestError.code = data.code
+    throw requestError
   }
   return data
 }
