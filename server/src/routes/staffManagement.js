@@ -20,6 +20,12 @@ import {
 const router = Router()
 const rateLimits = new Map()
 
+function safeDiagnosticText(value) {
+  return String(value || '')
+    .replace(/(authorization\s*[:=]\s*bearer)\s+[^\s,;]+/gi, '$1 [redacted]')
+    .replace(/((?:password|access_token|refresh_token|service_role|apikey)\s*[:=]\s*)[^\s,;]+/gi, '$1[redacted]')
+}
+
 function consumeRateLimit(key, max) {
   const now = Date.now()
   const current = rateLimits.get(key)
@@ -44,9 +50,14 @@ function handleAdmin(handler, limit) {
       if (res.headersSent) return
       const status = Number.isInteger(error.status) ? error.status : 500
       if (status >= 500) console.error('Staff management request failed:', {
-        message: error.message,
-        cleanupError: error.cleanupError,
-        rollbackError: error.rollbackError,
+        message: safeDiagnosticText(error.message),
+        errorName: error.name || 'Error',
+        requestPath: req.path,
+        supabasePath: error.supabasePath?.replace(/\/[0-9a-f-]{16,}/gi, '/[id]'),
+        supabaseStatus: error.status,
+        supabaseCode: error.supabaseCode,
+        cleanupError: error.cleanupError ? safeDiagnosticText(error.cleanupError.message || error.cleanupError) : undefined,
+        rollbackError: error.rollbackError ? safeDiagnosticText(error.rollbackError.message || error.rollbackError) : undefined,
       })
       res.status(status).json({
         message: status >= 500 ? 'Unable to complete the staff-management request.' : error.message,

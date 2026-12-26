@@ -12,10 +12,16 @@ function headers(config, token) {
 }
 
 async function request(config, path, options = {}) {
-  const response = await fetch(`${config.url}${path}`, {
-    ...options,
-    headers: { ...headers(config), ...options.headers },
-  })
+  let response
+  try {
+    response = await fetch(`${config.url}${path}`, {
+      ...options,
+      headers: { ...headers(config), ...options.headers },
+    })
+  } catch (error) {
+    error.supabasePath = path.split('?')[0]
+    throw error
+  }
   const text = await response.text()
   let data
   try { data = text ? JSON.parse(text) : null } catch { data = null }
@@ -26,6 +32,7 @@ async function request(config, path, options = {}) {
     const error = new Error(details || `Supabase request failed (${response.status}).`)
     error.status = response.status
     error.supabaseCode = data?.code
+    error.supabasePath = path.split('?')[0]
     throw error
   }
   return data

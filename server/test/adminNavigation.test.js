@@ -38,9 +38,23 @@ test('administrator pages share a protected nested layout and render child failu
   ]) {
     assert.match(source, new RegExp(`<Route path="${route}" element=`))
   }
-  assert.match(source, /<AdminPageErrorBoundary key=\{pathname\}>\s*<Outlet \/>\s*<\/AdminPageErrorBoundary>/)
+  assert.match(source, /<AdminPageErrorBoundary key=\{pathname\} route=\{pathname\}>\s*<Outlet \/>\s*<\/AdminPageErrorBoundary>/)
   assert.match(source, /Administrator subpage render failed\./)
-  assert.match(source, /setState\(\{ hasError: false \}\)/)
+  assert.match(source, /componentDidCatch\(error, info\)/)
+  assert.match(source, /stack: redact\(error\.stack\)/)
+  assert.match(source, /componentStack: redact\(componentStack\)/)
+  assert.match(source, /failedComponent/)
+  assert.match(source, /route: this\.props\.route/)
+  assert.match(source, /setState\(\{ hasError: false, diagnostic: null \}\)/)
+  assert.match(source, /<AdminPageErrorBoundary key=\{pathname\} route=\{pathname\}>/)
   assert.match(source, /error\.status === 401 \|\| error\.status === 403/)
   assert.match(source, /state\.status === 'error'.*Retry/s)
+})
+
+test('loaded staff directory always includes reporting officers and validates API list responses', async () => {
+  const source = await readFile(appPath, 'utf8')
+  assert.match(source, /return \{ status: 'loaded', \.\.\.directory, reportingOfficers: \[\] \}/)
+  assert.match(source, /const invalidList = Object\.entries\(directory\)\.find\(\(\[, rows\]\) => !Array\.isArray\(rows\)\)/)
+  assert.match(source, /setState\(current => \(\{ \.\.\.directory, reportingOfficers: current\.reportingOfficers \}\)\)/)
+  assert.match(source, /if \(!Array\.isArray\(reportingOfficers\)\)/)
 })

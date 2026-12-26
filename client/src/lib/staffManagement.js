@@ -1,19 +1,55 @@
 import { requireSupabase } from './supabaseClient'
 import { requireApiUrl } from './apiConfig'
 
-async function request(path, options = {}) {
-  const { data: { session }, error: sessionError } = await requireSupabase().auth.getSession()
-  if (sessionError) throw sessionError
-  if (!session?.access_token) throw new Error('Sign in with an authorized municipal staff account.')
-
-  const response = await fetch(`${requireApiUrl()}${path}`, {
-    ...options,
-    headers: {
-      authorization: `Bearer ${session.access_token}`,
-      ...(options.body ? { 'content-type': 'application/json' } : {}),
-      ...options.headers,
-    },
+function reportRequestFailure(path, options, error, status) {
+  if (!import.meta.env.DEV) return
+  const message = String(error?.message || error || '')
+    .replace(/(authorization\s*[:=]\s*bearer)\s+[^\s,;]+/gi, '$1 [redacted]')
+    .replace(/((?:password|access_token|refresh_token|service_role|apikey)\s*[:=]\s*)[^\s,;]+/gi, '$1[redacted]')
+  const endpoint = path.split('?')[0].replace(/\/[0-9a-f-]{16,}/gi, '/[id]')
+  console.error('Administrator API request failed.', {
+    route: window.location.pathname,
+    method: options.method || 'GET',
+    endpoint,
+    status,
+    errorName: error?.name || 'Error',
+    message,
   })
+}
+
+async function request(path, options = {}) {
+  let sessionResult
+  try {
+    sessionResult = await requireSupabase().auth.getSession()
+  } catch (error) {
+    reportRequestFailure(path, options, error)
+    throw error
+  }
+  const { data: { session }, error: sessionError } = sessionResult
+  if (sessionError) {
+    reportRequestFailure(path, options, sessionError)
+    throw sessionError
+  }
+  if (!session?.access_token) {
+    const error = new Error('Sign in with an authorized municipal staff account.')
+    reportRequestFailure(path, options, error, 401)
+    throw error
+  }
+
+  let response
+  try {
+    response = await fetch(`${requireApiUrl()}${path}`, {
+      ...options,
+      headers: {
+        authorization: `Bearer ${session.access_token}`,
+        ...(options.body ? { 'content-type': 'application/json' } : {}),
+        ...options.headers,
+      },
+    })
+  } catch (error) {
+    reportRequestFailure(path, options, error)
+    throw error
+  }
   const data = await response.json().catch(() => ({}))
   if (!response.ok) {
     const details = [data.message, data.msg, data.details, data.hint, data.code, data.cleanupWarning, data.rollbackWarning]
@@ -22,6 +58,7 @@ async function request(path, options = {}) {
     const requestError = new Error(details || `Request failed (${response.status}).`)
     requestError.status = response.status
     requestError.code = data.code
+    reportRequestFailure(path, options, requestError, response.status)
     throw requestError
   }
   return data

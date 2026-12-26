@@ -1,4 +1,4 @@
-import { Component, createContext, useContext, useEffect, useRef, useState } from 'react'
+import { Component, createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { BrowserRouter, Link, NavLink, Navigate, Outlet, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { ArrowRight, CheckCircle2, Construction, Droplets, Eye, EyeOff, ImagePlus, Lightbulb, LogIn, MapPin, RefreshCw, Search, ShieldCheck, Trash2, Trees } from 'lucide-react'
 import { CircleMarker, MapContainer, TileLayer, useMapEvents } from 'react-leaflet'
@@ -630,27 +630,51 @@ function RequireMainAdministrator({ children }) {
 }
 
 class AdminPageErrorBoundary extends Component {
-  state = { hasError: false }
+  state = { hasError: false, diagnostic: null }
 
   static getDerivedStateFromError() {
     return { hasError: true }
   }
 
   componentDidCatch(error, info) {
-    console.error('Administrator subpage render failed.', {
-      errorName: error.name,
-      componentStack: info.componentStack,
-    })
+    const componentStack = info.componentStack || ''
+    const componentLine = componentStack.split('\n').find(line => /(?:at|in)\s+[A-Z]/.test(line))
+    const failedComponent = componentLine?.match(/(?:at|in)\s+([A-Z][A-Za-z0-9_$]*)/)?.[1] || 'Unknown component'
+    const redact = value => String(value || '')
+      .replace(/(authorization\s*[:=]\s*bearer)\s+[^\s,;]+/gi, '$1 [redacted]')
+      .replace(/((?:password|access_token|refresh_token|service_role|apikey)\s*[:=]\s*)[^\s,;]+/gi, '$1[redacted]')
+    const diagnostic = {
+      errorName: error.name || 'Error',
+      message: redact(error.message),
+      stack: redact(error.stack),
+      componentStack: redact(componentStack),
+      failedComponent,
+      route: this.props.route,
+    }
+
+    if (import.meta.env.DEV) {
+      console.error('Administrator subpage render failed.', diagnostic)
+    }
+    this.setState({ diagnostic })
   }
 
   render() {
     if (this.state.hasError) {
+      const diagnostic = this.state.diagnostic
       return (
         <section className="result-card" role="alert">
           <p className="eyebrow">Administrator page</p>
           <h1>This page could not be displayed</h1>
           <p className="notice notice-error">A rendering error occurred. Your administrator navigation is still available; retry this page or choose another section.</p>
-          <button className="button button-secondary" type="button" onClick={() => this.setState({ hasError: false })}>Retry</button>
+          {import.meta.env.DEV && diagnostic && <details className="admin-error-diagnostic">
+            <summary>Development error details</summary>
+            <p><strong>Route:</strong> {diagnostic.route}</p>
+            <p><strong>Component:</strong> {diagnostic.failedComponent}</p>
+            <p><strong>{diagnostic.errorName}:</strong> {diagnostic.message}</p>
+            <pre>{diagnostic.stack}</pre>
+            <pre>{diagnostic.componentStack}</pre>
+          </details>}
+          <button className="button button-secondary" type="button" onClick={() => this.setState({ hasError: false, diagnostic: null })}>Retry</button>
         </section>
       )
     }
@@ -680,7 +704,7 @@ function AdminRouteLayout() {
     <AdminShellContext.Provider value={true}>
       <Layout isAdminShell>
         <AdminNavigation />
-        <AdminPageErrorBoundary key={pathname}>
+        <AdminPageErrorBoundary key={pathname} route={pathname}>
           <Outlet />
         </AdminPageErrorBoundary>
       </Layout>
@@ -1459,16 +1483,39 @@ function StaffManagement({ initialTab = null, initialHash = '' }) {
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
 
-  async function fetchDirectory() {
-    const [departments, designations, wards, staff, logs, settings] = await Promise.all([
-      getAdminDepartments(), getAdminDesignations(), getAdminWards(), getAdminStaff(), getAdminAuditLogs(), getAdminSystemSettings(),
-    ])
-    return { status: 'loaded', departments, designations, wards, staff, logs, settings }
-  }
+  const fetchDirectory = useCallback(async () => {
+    const directory = {
+      departments: [],
+      designations: [],
+      wards: [],
+      staff: [],
+      logs: [],
+      settings: [],
+    }
+    if (requestedSection === 'settings') {
+      directory.settings = await getAdminSystemSettings()
+    } else if (requestedSection === 'audit') {
+      directory.logs = await getAdminAuditLogs()
+    } else {
+      const [departments, designations, wards, staff] = await Promise.all([
+        getAdminDepartments(), getAdminDesignations(), getAdminWards(), getAdminStaff(),
+      ])
+      Object.assign(directory, { departments, designations, wards, staff })
+    }
+    const invalidList = Object.entries(directory).find(([, rows]) => !Array.isArray(rows))
+    if (invalidList) {
+      throw new Error(`The administrator API returned an invalid ${invalidList[0]} list.`)
+    }
+    return { status: 'loaded', ...directory, reportingOfficers: [] }
+  }, [requestedSection])
 
   async function load() {
-    try { setState(await fetchDirectory()) }
-    catch (error) { setState(current => ({ ...current, status: 'error', message: error.message })) }
+    try {
+      const directory = await fetchDirectory()
+      setState(current => ({ ...directory, reportingOfficers: current.reportingOfficers }))
+    } catch (error) {
+      setState(current => ({ ...current, status: 'error', message: error.message }))
+    }
   }
 
   useEffect(() => {
@@ -1477,7 +1524,7 @@ function StaffManagement({ initialTab = null, initialHash = '' }) {
       .then(data => { if (active) setState(data) })
       .catch(error => { if (active) setState(current => ({ ...current, status: 'error', message: error.message })) })
     return () => { active = false }
-  }, [])
+  }, [fetchDirectory])
 
   useEffect(() => {
     const nextTab = ['settings', 'audit'].includes(requestedSection) ? requestedSection : 'directory'
@@ -1805,6 +1852,9 @@ function StaffManagement({ initialTab = null, initialHash = '' }) {
     if (!departmentId) return
     try {
       const reportingOfficers = await getEligibleReportingOfficers(departmentId)
+      if (!Array.isArray(reportingOfficers)) {
+        throw new Error('The administrator API returned an invalid reporting officer list.')
+      }
       setState(current => ({ ...current, reportingOfficers }))
     } catch (error) {
       setMessage(error.message || 'Unable to load reporting officers for this department.')
