@@ -73,7 +73,7 @@ router.get('/wards', handleAdmin(async ({ config }) => listWards(config)))
 router.get('/designations', handleAdmin(async ({ config }) => listStaffDesignations(config)))
 router.get('/staff', handleAdmin(async ({ config }) => listStaffDirectory(config)))
 router.get('/reporting-officers/:departmentId', handleAdmin(async ({ config, req }) =>
-  listEligibleReportingOfficers(config, req.params.departmentId),
+  listEligibleReportingOfficers(config, req.params.departmentId, req.query.designation_id, req.query.staff_user_id),
 ))
 router.get('/system-settings', handleAdmin(async ({ config }) => listSystemSettings(config)))
 router.get('/dashboard', handleAdmin(async ({ config, userId, staff }) =>

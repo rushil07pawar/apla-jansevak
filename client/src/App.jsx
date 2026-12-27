@@ -1430,13 +1430,13 @@ function StaffDashboard({ administratorOnly = false, section = 'overview' }) {
 function emptyStaffProfile() {
   return {
     staff_id: '', full_name_mr: '', full_name_en: '', designation_mr: '', designation_en: '',
-    designation_id: '', department_id: '', mobile_e164: '', official_contact_number: '', role: 'assigned_staff',
+    designation_id: '', department_id: '', mobile_e164: '', official_contact_number: '', role: '',
     active: true, profile_verified: false, ward_ids: [], permissions: [], reports_to_user_id: '',
   }
 }
 
 function emptyDesignationProfile() {
-  return { department_id: '', name_mr: '', name_en: '' }
+  return { department_id: '', name_mr: '', name_en: '', hierarchy_level: '', account_role: '' }
 }
 
 function emptyDepartmentProfile() {
@@ -1457,6 +1457,8 @@ const STAFF_ROLE_LABELS = {
   supervisor: 'Supervisor (legacy)',
   staff: 'Staff (legacy)',
 }
+
+const DESIGNATION_ROLE_VALUES = ['department_head', 'supervising_officer', 'junior_section_officer', 'assigned_staff']
 
 function StaffManagement({ initialTab = null, initialHash = '' }) {
   const [managementSearchParams] = useSearchParams()
@@ -1482,6 +1484,9 @@ function StaffManagement({ initialTab = null, initialHash = '' }) {
   const [tab, setTab] = useState(() => ['settings', 'audit'].includes(requestedSection) ? requestedSection : 'directory')
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
+  const reportingRequestId = useRef(0)
+  const [reportingLoading, setReportingLoading] = useState(false)
+  const [reportingError, setReportingError] = useState('')
 
   const fetchDirectory = useCallback(async () => {
     const directory = {
@@ -1543,6 +1548,7 @@ function StaffManagement({ initialTab = null, initialHash = '' }) {
 
   function editStaff(row) {
     setEditingId(row.user_id)
+    const configuredDesignation = state.designations.find(item => item.id === row.designation_id)
     setProfile({
       staff_id: row.staff_id || '',
       full_name_mr: row.full_name_mr || '',
@@ -1555,13 +1561,19 @@ function StaffManagement({ initialTab = null, initialHash = '' }) {
       department_id: row.department_id,
       mobile_e164: row.mobile_e164.replace(/^\+91/, ''),
       official_contact_number: row.official_contact_number.replace(/^\+91/, ''),
-      role: row.role,
+      role: configuredDesignation?.account_role || row.role,
       active: row.active,
       profile_verified: row.profile_verified,
       ward_ids: row.wards.map(ward => ward.id),
       permissions: row.permissions.map(permission => ({ permission_code: permission.permission_code, ward_id: permission.ward_id })),
       reports_to_user_id: row.reports_to_user_id || '',
     })
+    refreshReportingOfficers(
+      row.department_id,
+      configuredDesignation?.id || '',
+      row.user_id,
+      row.reports_to_user_id || '',
+    )
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
@@ -1571,6 +1583,8 @@ function StaffManagement({ initialTab = null, initialHash = '' }) {
       department_id: designation.department_id,
       name_mr: designation.name_mr || '',
       name_en: designation.name_en || '',
+      hierarchy_level: designation.hierarchy_level || '',
+      account_role: designation.account_role || '',
     })
   }
 
@@ -1767,11 +1781,16 @@ function StaffManagement({ initialTab = null, initialHash = '' }) {
       const result = editingId
         ? await updateStaffAccount(editingId, profile)
         : await createStaffAccount({ ...profile, password: initialPassword })
+      const savedDepartmentId = profile.department_id
+      const savedDesignationId = profile.designation_id
       setMessage(result.message || (profile.profile_verified ? 'Verified staff profile saved.' : 'Unverified staff profile saved pending administrator review.'))
       setInitialPassword('')
       setConfirmInitialPassword('')
       cancelEdit(true)
       await load()
+      if (savedDepartmentId && savedDesignationId) {
+        await refreshReportingOfficers(savedDepartmentId, savedDesignationId)
+      }
     } catch (error) {
       setMessage(error.message || 'Unable to save this staff profile.')
     } finally {
@@ -1839,36 +1858,79 @@ function StaffManagement({ initialTab = null, initialHash = '' }) {
     ['complaints.escalate', 'Escalate'],
   ]
   const departmentDesignations = state.designations.filter(item => item.department_id === profile.department_id && item.is_active)
+  const selectedDesignation = departmentDesignations.find(item => item.id === profile.designation_id)
   const eligibleReportingOfficers = state.reportingOfficers.filter(row =>
     row.department_id === profile.department_id &&
     row.user_id !== editingId &&
     row.active && row.approved && !row.force_password_change &&
-    ['department_head', 'supervising_officer', 'supervisor'].includes(row.role)
+    Number.isInteger(selectedDesignation?.hierarchy_level) &&
+    Number.isInteger(row.designation?.hierarchy_level) &&
+    row.designation.hierarchy_level < selectedDesignation.hierarchy_level
   )
 
-  async function changeStaffDepartment(departmentId) {
-    setProfile(current => ({ ...current, department_id: departmentId, designation_id: '', designation_mr: '', designation_en: '', reports_to_user_id: '' }))
+  async function refreshReportingOfficers(departmentId, designationId, staffUserId = '', selectedOfficerId = '') {
+    const requestId = ++reportingRequestId.current
     setState(current => ({ ...current, reportingOfficers: [] }))
-    if (!departmentId) return
+    setReportingError('')
+    if (!departmentId || !designationId) {
+      setReportingLoading(false)
+      return
+    }
+    setReportingLoading(true)
     try {
-      const reportingOfficers = await getEligibleReportingOfficers(departmentId)
+      const reportingOfficers = await getEligibleReportingOfficers(departmentId, designationId, staffUserId)
       if (!Array.isArray(reportingOfficers)) {
         throw new Error('The administrator API returned an invalid reporting officer list.')
       }
+      if (requestId !== reportingRequestId.current) return
       setState(current => ({ ...current, reportingOfficers }))
+      setReportingLoading(false)
+      if (selectedOfficerId && !reportingOfficers.some(row => row.user_id === selectedOfficerId)) {
+        setProfile(current => current.reports_to_user_id === selectedOfficerId
+          ? { ...current, reports_to_user_id: '' }
+          : current)
+      }
     } catch (error) {
-      setMessage(error.message || 'Unable to load reporting officers for this department.')
+      if (requestId === reportingRequestId.current) {
+        setReportingError(error.message || 'Unable to load reporting officers for this department.')
+        setReportingLoading(false)
+      }
     }
+  }
+
+  function changeStaffDepartment(departmentId) {
+    reportingRequestId.current += 1
+    setReportingError('')
+    setReportingLoading(false)
+    setProfile(current => ({
+      ...current,
+      department_id: departmentId,
+      designation_id: '',
+      designation_mr: '',
+      designation_en: '',
+      role: '',
+      reports_to_user_id: '',
+    }))
+    setState(current => ({ ...current, reportingOfficers: [] }))
   }
 
   function chooseDesignation(designationId) {
     const designation = departmentDesignations.find(item => item.id === designationId)
+    reportingRequestId.current += 1
+    setReportingError('')
+    setReportingLoading(false)
     setProfile(current => ({
       ...current,
       designation_id: designation?.id || '',
       designation_mr: designation?.name_mr || '',
       designation_en: designation?.name_en || '',
+      role: designation?.account_role || '',
+      reports_to_user_id: '',
     }))
+    setState(current => ({ ...current, reportingOfficers: [] }))
+    if (designation?.hierarchy_level && designation.account_role) {
+      refreshReportingOfficers(profile.department_id, designation.id, editingId)
+    }
   }
 
   function renderHierarchy(rows, parentId = null, depth = 0) {
@@ -1902,16 +1964,19 @@ function StaffManagement({ initialTab = null, initialHash = '' }) {
           </section>
           <section className="form-card staff-editor">
             <h2>Department designations</h2>
-            <p className="field-hint">Maintain the designation choices available when creating staff profiles. Add only titles verified against official municipal records.</p>
+            <p className="field-hint">Maintain each department's designation, hierarchy level, and account-role mapping. Lower numeric levels are more senior. Configure these values from verified organizational records; unconfigured designations cannot be used for new staff accounts.</p>
             <form className="management-form-grid" onSubmit={submitDesignation}>
               <label className="field"><span>Department</span><select required value={designationProfile.department_id} onChange={event => setDesignationProfile({ ...designationProfile, department_id: event.target.value })}><option value="">Select department</option>{state.departments.map(department => <option key={department.id} value={department.id}>{department.name_mr} · {department.name}</option>)}</select></label>
               <label className="field"><span>Designation (Marathi)</span><input value={designationProfile.name_mr} onChange={event => setDesignationProfile({ ...designationProfile, name_mr: event.target.value })} maxLength={180} /></label>
               <label className="field"><span>Designation (English)</span><input value={designationProfile.name_en} onChange={event => setDesignationProfile({ ...designationProfile, name_en: event.target.value })} maxLength={180} /></label>
-              <div className="editor-actions"><button className="button button-primary" type="submit" disabled={busy || !designationProfile.department_id || (!designationProfile.name_mr.trim() && !designationProfile.name_en.trim())}>{busy ? 'Saving…' : editingDesignationId ? 'Save designation' : 'Add designation'}</button>{editingDesignationId && <button className="button button-secondary" type="button" onClick={cancelDesignationEdit}>Cancel</button>}</div>
+              <label className="field"><span>Hierarchy level (lower is more senior)</span><input type="number" min="1" step="1" required value={designationProfile.hierarchy_level} onChange={event => setDesignationProfile({ ...designationProfile, hierarchy_level: event.target.value })} /></label>
+              <label className="field"><span>Account role</span><select required value={designationProfile.account_role} onChange={event => setDesignationProfile({ ...designationProfile, account_role: event.target.value })}><option value="">Select configured role</option>{DESIGNATION_ROLE_VALUES.map(value => <option key={value} value={value}>{STAFF_ROLE_LABELS[value]}</option>)}</select><small className="field-hint">Global administrator and Nagarsevak roles cannot be mapped to department designations.</small></label>
+              <div className="editor-actions"><button className="button button-primary" type="submit" disabled={busy || !designationProfile.department_id || (!designationProfile.name_mr.trim() && !designationProfile.name_en.trim()) || !Number.isInteger(Number(designationProfile.hierarchy_level)) || Number(designationProfile.hierarchy_level) < 1 || !DESIGNATION_ROLE_VALUES.includes(designationProfile.account_role)}>{busy ? 'Saving…' : editingDesignationId ? 'Save designation' : 'Add designation'}</button>{editingDesignationId && <button className="button button-secondary" type="button" onClick={cancelDesignationEdit}>Cancel</button>}</div>
             </form>
             <div className="designation-list">{state.designations.map(designation => {
               const department = state.departments.find(item => item.id === designation.department_id)
-              return <article className="directory-person" key={designation.id}><div><strong>{designation.name_mr || designation.name_en}</strong>{designation.name_mr && designation.name_en && <span>{designation.name_en}</span>}<small>{department?.name || 'Department'}</small></div><span className={designation.is_active ? 'staff-status status-active' : 'staff-status'}>{designation.is_active ? 'Active' : 'Inactive'}</span><div className="directory-actions"><button type="button" className="text-button" disabled={busy} onClick={() => editDesignation(designation)}>Edit</button><button type="button" className="text-button" disabled={busy} onClick={() => toggleDesignationActive(designation)}>{designation.is_active ? 'Deactivate' : 'Activate'}</button></div></article>
+              const hierarchyConfigured = Number.isInteger(designation.hierarchy_level) && DESIGNATION_ROLE_VALUES.includes(designation.account_role)
+              return <article className="directory-person" key={designation.id}><div><strong>{designation.name_mr || designation.name_en}</strong>{designation.name_mr && designation.name_en && <span>{designation.name_en}</span>}<small>{department?.name || 'Department'}</small><small>{hierarchyConfigured ? `Level ${designation.hierarchy_level} · ${STAFF_ROLE_LABELS[designation.account_role]}` : 'Configuration required: hierarchy level and account role are missing.'}</small></div><span className={designation.is_active ? 'staff-status status-active' : 'staff-status'}>{designation.is_active ? 'Active' : 'Inactive'}</span><div className="directory-actions"><button type="button" className="text-button" disabled={busy} onClick={() => editDesignation(designation)}>Edit</button><button type="button" className="text-button" disabled={busy} onClick={() => toggleDesignationActive(designation)}>{designation.is_active ? 'Deactivate' : 'Activate'}</button></div></article>
             })}</div>
           </section>
           {passwordTarget && <form className="form-card staff-editor" onSubmit={submitAdminPassword}>
@@ -1930,15 +1995,15 @@ function StaffManagement({ initialTab = null, initialHash = '' }) {
               <label className="field"><span>Department</span><select required={profile.role !== 'nagarsevak'} value={profile.department_id} onChange={event => changeStaffDepartment(event.target.value)}><option value="">Select department</option>{state.departments.map(department => <option key={department.id} value={department.id}>{department.name_mr} · {department.name}</option>)}</select></label>
               <label className="field"><span>Full name (Marathi)</span><input value={profile.full_name_mr} onChange={event => setProfile({ ...profile, full_name_mr: event.target.value })} /></label>
               <label className="field"><span>Full name (English)</span><input value={profile.full_name_en} onChange={event => setProfile({ ...profile, full_name_en: event.target.value })} /></label>
-              <label className="field"><span>Configured designation</span><select required={!editingId && profile.role !== 'nagarsevak'} value={profile.designation_id} onChange={event => chooseDesignation(event.target.value)}><option value="">{editingId ? 'Keep existing designation' : 'Select designation'}</option>{departmentDesignations.map(designation => <option key={designation.id} value={designation.id}>{designation.name_mr}{designation.name_mr && designation.name_en ? ' · ' : ''}{designation.name_en}</option>)}</select><small className="field-hint">{editingId && !profile.designation_id ? `Existing: ${profile.designation_mr || profile.designation_en}. Choose a configured title to replace it.` : 'Add a verified designation above if the correct title is not listed.'}</small></label>
+              <label className="field"><span>Configured designation</span><select required={!editingId && profile.role !== 'nagarsevak'} value={profile.designation_id} onChange={event => chooseDesignation(event.target.value)}><option value="">{editingId ? 'Keep existing designation' : 'Select designation'}</option>{departmentDesignations.map(designation => <option key={designation.id} value={designation.id}>{designation.name_mr}{designation.name_mr && designation.name_en ? ' · ' : ''}{designation.name_en}</option>)}</select><small className="field-hint">{editingId && !profile.designation_id ? `Existing: ${profile.designation_mr || profile.designation_en}. Choose a configured title to replace it.` : 'Add a verified designation above if the correct title is not listed.'}</small>{profile.designation_id && (!Number.isInteger(selectedDesignation?.hierarchy_level) || !DESIGNATION_ROLE_VALUES.includes(selectedDesignation?.account_role)) && <small className="field-error" role="alert">Configuration warning: this designation has no configured hierarchy level and account role. Configure both before creating or changing hierarchy.</small>}</label>
               <label className="field"><span>Staff login mobile (10 digits)</span><input type="text" inputMode="numeric" placeholder="9876543210" pattern="[6-9][0-9]{9}" maxLength={10} required disabled={Boolean(editingId)} value={profile.mobile_e164} onChange={event => setProfile({ ...profile, mobile_e164: event.target.value })} /><small className="field-hint">Enter exactly 10 digits. The server stores it in Supabase's normalized +91 format.</small></label>
               {!editingId && <>
                 <label className="field"><span>Password (8–128 characters)</span><input type="password" autoComplete="new-password" minLength="8" maxLength="128" required value={initialPassword} onChange={event => setInitialPassword(event.target.value)} /></label>
                 <label className="field"><span>Confirm password</span><input type="password" autoComplete="new-password" minLength="8" maxLength="128" required value={confirmInitialPassword} onChange={event => setConfirmInitialPassword(event.target.value)} /></label>
               </>}
               <label className="field"><span>Official contact number (10 digits)</span><input type="text" inputMode="numeric" placeholder="9876543210" pattern="[6-9][0-9]{9}" maxLength={10} value={profile.official_contact_number} onChange={event => setProfile({ ...profile, official_contact_number: event.target.value })} /><small className="field-hint">Enter exactly 10 digits; this number is not shown to citizens.</small></label>
-              <label className="field"><span>Account role</span><select value={profile.role} onChange={event => setProfile({ ...profile, role: event.target.value, department_id: event.target.value === 'nagarsevak' ? '' : profile.department_id, designation_id: event.target.value === 'nagarsevak' ? '' : profile.designation_id, designation_mr: event.target.value === 'nagarsevak' ? '' : profile.designation_mr, designation_en: event.target.value === 'nagarsevak' ? '' : profile.designation_en, reports_to_user_id: event.target.value === 'nagarsevak' ? '' : profile.reports_to_user_id })}>{Object.entries(STAFF_ROLE_LABELS).filter(([value]) => ['department_head', 'supervising_officer', 'junior_section_officer', 'assigned_staff', 'nagarsevak'].includes(value) || (editingId && value === profile.role)).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select><small className="field-hint">Role labels do not grant access by themselves. Ward-scoped permissions below are enforced by the database. Administrator and legacy roles cannot be assigned to new accounts.</small></label>
-              <label className="field"><span>Reporting officer</span><select value={profile.reports_to_user_id} disabled={!profile.department_id || profile.role === 'nagarsevak'} onChange={event => setProfile({ ...profile, reports_to_user_id: event.target.value })}><option value="">No reporting officer configured</option>{eligibleReportingOfficers.map(row => <option key={row.user_id} value={row.user_id}>{`${row.full_name_en || row.full_name_mr || row.staff_id} – ${row.designation_en || row.designation_mr || row.role}`}</option>)}</select>{profile.department_id && eligibleReportingOfficers.length === 0 && <small className="field-error" role="alert">No reporting officers configured for this department. Please configure the staff hierarchy first.</small>}</label>
+              <label className="field"><span>Account role</span><select disabled value={profile.role}><option value="">{profile.designation_id ? 'Configure designation role' : 'Select a designation first'}</option>{Object.entries(STAFF_ROLE_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select><small className="field-hint">This role is derived from the selected designation configuration. Application permissions remain enforced by server authorization and database policies.</small></label>
+              <label className="field"><span>Reporting officer</span><select value={profile.reports_to_user_id} disabled={!profile.department_id || !profile.designation_id || !Number.isInteger(selectedDesignation?.hierarchy_level) || reportingLoading || Boolean(reportingError) || profile.role === 'nagarsevak'} onChange={event => setProfile({ ...profile, reports_to_user_id: event.target.value })}><option value="">{reportingLoading ? 'Loading eligible reporting officers…' : reportingError ? 'Reporting officers could not be loaded' : profile.designation_id && !Number.isInteger(selectedDesignation?.hierarchy_level) ? 'Configure hierarchy level first' : eligibleReportingOfficers.length ? 'Select reporting officer' : profile.designation_id ? 'No eligible reporting officer found. Create the senior officer\'s staff account first.' : 'Select a designation first'}</option>{eligibleReportingOfficers.map(row => <option key={row.user_id} value={row.user_id}>{`${row.full_name_en || row.full_name_mr || row.staff_id} – ${row.designation?.name_en || row.designation_en || 'English designation unavailable'}`}</option>)}</select>{reportingError && <small className="field-error" role="alert">{reportingError}</small>}{profile.designation_id && !reportingLoading && !reportingError && !eligibleReportingOfficers.length && Number.isInteger(selectedDesignation?.hierarchy_level) && <small className="field-error" role="alert">No eligible reporting officer found. Create the senior officer's staff account first.</small>}</label>
             </div>
             <fieldset className="management-fieldset" id="ward-management"><legend>Authorized wards</legend><div className="ward-checkboxes">{state.wards.map(ward => <label key={ward.id}><input type="checkbox" checked={profile.ward_ids.includes(ward.id)} disabled={!ward.is_active && !profile.ward_ids.includes(ward.id)} onChange={() => toggleWard(ward.id)} /> Ward {String(ward.ward_number).padStart(2, '0')} · {ward.ward_name}{!ward.is_active && ' (inactive)'}</label>)}</div></fieldset>
             <fieldset className="management-fieldset"><legend>Permissions by assigned ward</legend>{profile.ward_ids.map(wardId => {
@@ -1947,7 +2012,7 @@ function StaffManagement({ initialTab = null, initialHash = '' }) {
             })}{!profile.ward_ids.length && <p className="field-hint">Choose wards before granting complaint permissions.</p>}</fieldset>
             <label className="verification-check"><input type="checkbox" checked={profile.profile_verified} onChange={event => setProfile({ ...profile, profile_verified: event.target.checked })} /><span>Names, staff ID, designation, and reporting details have been verified against the official directory. Unverified profiles remain unapproved.</span></label>
             <label className="verification-check"><input type="checkbox" checked={profile.active} onChange={event => setProfile({ ...profile, active: event.target.checked })} /><span>Account active</span></label>
-            <div className="editor-actions"><button className="button button-primary" type="submit" disabled={busy || (profile.role !== 'nagarsevak' && !profile.department_id) || !profile.mobile_e164 || (!editingId && profile.role !== 'nagarsevak' && !profile.designation_id)}>{busy ? 'Saving…' : editingId ? 'Save staff changes' : 'Create staff account'}</button>{editingId && <button className="button button-secondary" type="button" onClick={cancelEdit}>Cancel</button>}</div>
+            <div className="editor-actions"><button className="button button-primary" type="submit" disabled={busy || (profile.role !== 'nagarsevak' && !profile.department_id) || !profile.mobile_e164 || (!editingId && profile.role !== 'nagarsevak' && (!profile.designation_id || !DESIGNATION_ROLE_VALUES.includes(profile.role)))}>{busy ? 'Saving…' : editingId ? 'Save staff changes' : 'Create staff account'}</button>{editingId && <button className="button button-secondary" type="button" onClick={cancelEdit}>Cancel</button>}</div>
           </form>
           <div className="directory-controls" id="user-management">
             <label className="field"><span>Search staff by name, ID, or designation</span><div className="search-field"><Search size={18} /><input value={search} onChange={event => setSearch(event.target.value)} /></div></label>
