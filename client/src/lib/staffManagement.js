@@ -105,6 +105,10 @@ export async function getAdminDesignations() {
   return request('/api/admin/designations')
 }
 
+export async function getAdminDesignationsForDepartment(departmentId) {
+  return request(`/api/admin/designations/department/${encodeURIComponent(departmentId)}`)
+}
+
 export async function createStaffDesignation(designation) {
   return request('/api/admin/designations', {
     method: 'POST',

@@ -24,7 +24,7 @@ test('designation create confirms the exact staff_designations row and departmen
       assert.equal(body.p_name_mr, 'विद्युत अभियंता')
       assert.equal(body.p_name_en, 'Electrical Engineer')
       assert.equal(body.p_hierarchy_level, 2)
-      assert.equal(body.p_account_role, 'supervising_officer')
+      assert.equal(body.p_account_role, null)
       return Response.json({
         id: designationId,
         department_id: departmentId,
@@ -57,7 +57,6 @@ test('designation create confirms the exact staff_designations row and departmen
       name_mr: 'विद्युत अभियंता',
       name_en: 'Electrical Engineer',
       hierarchy_level: 2,
-      account_role: 'supervising_officer',
     })
     assert.equal(confirmed.id, designationId)
     assert.equal(confirmed.department_id, departmentId)
@@ -84,10 +83,27 @@ test('designation create rejects a successful RPC response that cannot be confir
         name_mr: 'विद्युत अभियंता',
         name_en: 'Electrical Engineer',
         hierarchy_level: 2,
-        account_role: 'supervising_officer',
       }),
       /could not be found|did not return/i,
     )
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('staff creation designation list is restricted to active records in the selected department', async () => {
+  const originalFetch = globalThis.fetch
+  const departmentId = '22222222-2222-4222-8222-222222222222'
+  globalThis.fetch = async input => {
+    const url = new URL(input)
+    assert.equal(url.pathname, '/rest/v1/staff_designations')
+    assert.equal(url.searchParams.get('department_id'), `eq.${departmentId}`)
+    assert.equal(url.searchParams.get('is_active'), 'eq.true')
+    return Response.json([])
+  }
+  try {
+    const { listStaffDesignations } = await import('../src/lib/staffManagement.js')
+    assert.deepEqual(await listStaffDesignations(designationConfig(), departmentId), [])
   } finally {
     globalThis.fetch = originalFetch
   }

@@ -155,11 +155,20 @@ export async function listWards(config) {
   return request(config, `/rest/v1/wards?${query}`)
 }
 
-export async function listStaffDesignations(config) {
+export async function listStaffDesignations(config, departmentId = '') {
   const query = new URLSearchParams({
     select: 'id,department_id,name_mr,name_en,hierarchy_level,account_role,is_active,created_at,updated_at',
     order: 'department_id.asc,name_en.asc,name_mr.asc',
   })
+  if (departmentId) {
+    if (!UUID_PATTERN.test(departmentId)) {
+      const error = new Error('Select a valid department.')
+      error.status = 400
+      throw error
+    }
+    query.set('department_id', `eq.${departmentId}`)
+    query.set('is_active', 'eq.true')
+  }
   const rows = await request(config, `/rest/v1/staff_designations?${query}`)
   if (!Array.isArray(rows)) {
     throw new Error('Supabase returned an invalid staff designation list.')
@@ -179,15 +188,12 @@ export async function manageStaffDesignation(config, actorId, action, input = {}
   const nameMr = typeof input.name_mr === 'string' ? input.name_mr.trim() : ''
   const nameEn = typeof input.name_en === 'string' ? input.name_en.trim() : ''
   const hierarchyLevel = Number(input.hierarchy_level)
-  const accountRole = typeof input.account_role === 'string' ? input.account_role : ''
-  const designationRoles = ['department_head', 'supervising_officer', 'junior_section_officer', 'assigned_staff']
   const active = input.is_active !== false
   if ((action === 'create' || action === 'update') &&
-      (!UUID_PATTERN.test(departmentId) || (!nameMr && !nameEn) ||
+      (!UUID_PATTERN.test(departmentId) || !nameMr || !nameEn ||
        nameMr.length > 180 || nameEn.length > 180 ||
-       !Number.isInteger(hierarchyLevel) || hierarchyLevel < 1 ||
-       !designationRoles.includes(accountRole))) {
-    const error = new Error('Choose a department, enter a designation, and configure a positive hierarchy level and an eligible staff account role.')
+       !Number.isInteger(hierarchyLevel) || hierarchyLevel < 1)) {
+    const error = new Error('Choose a department, enter both designation names, and configure a positive hierarchy level.')
     error.status = 400
     throw error
   }
@@ -208,7 +214,7 @@ export async function manageStaffDesignation(config, actorId, action, input = {}
       p_name_en: nameEn || null,
       p_is_active: active,
       p_hierarchy_level: hierarchyLevel,
-      p_account_role: accountRole,
+      p_account_role: null,
     }),
   })
   const designation = Array.isArray(returned) ? returned[0] : returned
@@ -232,6 +238,45 @@ export async function manageStaffDesignation(config, actorId, action, input = {}
 }
 
 const CONFIGURED_STAFF_ROLES = ['department_head', 'supervising_officer', 'junior_section_officer', 'assigned_staff']
+const ACCOUNT_TYPES = ['departmental', 'nagarsevak']
+
+async function getMainSystemAdministrator(config) {
+  const query = new URLSearchParams({
+    select: 'user_id,staff_id,full_name_mr,full_name_en,designation_mr,designation_en,role,department_id,active,approved,force_password_change,is_main_system_admin',
+    role: 'eq.administrator',
+    is_main_system_admin: 'eq.true',
+    department_id: 'is.null',
+    active: 'eq.true',
+    approved: 'eq.true',
+    force_password_change: 'eq.false',
+    limit: '2',
+  })
+  const rows = await request(config, `/rest/v1/staff_profiles?${query}`)
+  if (!Array.isArray(rows) || rows.length !== 1) {
+    const error = new Error('Exactly one active Main System Administrator profile is required for Nagarsevak reporting.')
+    error.status = 409
+    throw error
+  }
+  return rows[0]
+}
+
+async function reportingRelationshipWouldCycle(config, staffUserId, reportsToUserId) {
+  if (!staffUserId) return false
+  const query = new URLSearchParams({ select: 'staff_user_id,reports_to_user_id' })
+  const rows = await request(config, `/rest/v1/staff_hierarchy?${query}`)
+  if (!Array.isArray(rows)) {
+    throw new Error('Supabase returned an invalid staff reporting hierarchy.')
+  }
+  const managers = new Map(rows.map(row => [row.staff_user_id, row.reports_to_user_id]))
+  const visited = new Set()
+  let current = reportsToUserId
+  while (current && !visited.has(current)) {
+    if (current === staffUserId) return true
+    visited.add(current)
+    current = managers.get(current)
+  }
+  return false
+}
 
 async function getConfiguredDesignation(config, departmentId, designationId) {
   const designationQuery = new URLSearchParams({
@@ -249,7 +294,7 @@ async function getConfiguredDesignation(config, departmentId, designationId) {
   }
   if (!Number.isInteger(designation.hierarchy_level) || designation.hierarchy_level < 1 ||
       !CONFIGURED_STAFF_ROLES.includes(designation.account_role)) {
-    const error = new Error('This designation has no configured hierarchy level and account role. Configure both before creating staff accounts.')
+    const error = new Error('This designation needs a configured hierarchy level and server-derived account role before staff accounts can use it.')
     error.status = 409
     throw error
   }
@@ -278,8 +323,19 @@ export async function listEligibleReportingOfficers(config, departmentId, design
     throw error
   }
   const designation = await getConfiguredDesignation(config, departmentId, designationId)
-  const rows = await queryDepartmentStaff(config, departmentId)
-  return rows.filter(row =>
+  const [rows, departmentDesignations] = await Promise.all([
+    queryDepartmentStaff(config, departmentId),
+    request(config, `/rest/v1/staff_designations?${new URLSearchParams({
+      select: 'hierarchy_level',
+      department_id: `eq.${departmentId}`,
+      is_active: 'eq.true',
+      hierarchy_level: 'not.is.null',
+    })}`),
+  ])
+  const topLevel = Array.isArray(departmentDesignations)
+    ? Math.min(...departmentDesignations.map(row => row.hierarchy_level).filter(level => Number.isInteger(level) && level > 0))
+    : Number.POSITIVE_INFINITY
+  const eligible = rows.filter(row =>
     row.user_id !== staffUserId &&
     row.department_id === departmentId &&
     row.active && row.approved && !row.force_password_change &&
@@ -288,6 +344,28 @@ export async function listEligibleReportingOfficers(config, departmentId, design
     row.designation.hierarchy_level < designation.hierarchy_level &&
     CONFIGURED_STAFF_ROLES.includes(row.designation.account_role),
   )
+  if (designation.hierarchy_level === topLevel) {
+    const nagarsevakQuery = new URLSearchParams({
+      select: 'user_id,staff_id,full_name_mr,full_name_en,designation_mr,designation_en,department_id,role,active,approved,force_password_change',
+      role: 'eq.nagarsevak',
+      department_id: 'is.null',
+      active: 'eq.true',
+      approved: 'eq.true',
+      force_password_change: 'eq.false',
+      is_main_system_admin: 'eq.false',
+      order: 'full_name_en.asc,full_name_mr.asc',
+      limit: '1',
+    })
+    const nagarsevakRows = await request(config, `/rest/v1/staff_profiles?${nagarsevakQuery}`)
+    const [nagarsevak] = Array.isArray(nagarsevakRows) ? nagarsevakRows : []
+    if (nagarsevak) {
+      eligible.push({
+        ...nagarsevak,
+        designation: { name_en: nagarsevak.designation_en || 'Nagarsevak', hierarchy_level: 0, is_active: true },
+      })
+    }
+  }
+  return eligible
 }
 
 export async function listStaffDirectory(config) {
@@ -315,10 +393,13 @@ export async function listStaffDirectory(config) {
 
 async function validateProfile(config, input, { requireDesignation = false, existing = null } = {}) {
   const mobile = normalizeIndianMobile(input?.mobile_e164)
+  const requestedType = input?.account_type
+  const accountType = requestedType === undefined && existing?.role === 'nagarsevak'
+    ? 'nagarsevak'
+    : requestedType
+  const isNagarsevak = accountType === 'nagarsevak'
   const departmentId = typeof input?.department_id === 'string' ? input.department_id : ''
   const designationId = typeof input?.designation_id === 'string' ? input.designation_id : ''
-  const existingNagarsevak = !requireDesignation && existing?.role === 'nagarsevak'
-  const role = existingNagarsevak ? 'nagarsevak' : ''
   const textFields = ['staff_id', 'full_name_mr', 'full_name_en', 'designation_mr', 'designation_en']
   const profile = Object.fromEntries(textFields.map(field => [
     field,
@@ -330,17 +411,18 @@ async function validateProfile(config, input, { requireDesignation = false, exis
   const rawWards = input?.ward_ids ?? []
   const rawPermissions = input?.permissions ?? []
   const rawReportsTo = input?.reports_to_user_id ?? ''
-  const isNagarsevak = existingNagarsevak
-  if (!mobile || (!isNagarsevak && !UUID_PATTERN.test(departmentId)) ||
+  if ((requestedType !== undefined && !ACCOUNT_TYPES.includes(requestedType)) ||
+      !mobile || (!isNagarsevak && !UUID_PATTERN.test(departmentId)) ||
+      (isNagarsevak && (departmentId || designationId)) ||
       !officialContact ||
       (!profile.full_name_mr && !profile.full_name_en) ||
-      (!isNagarsevak && !designationId && (requireDesignation || !existing?.designation_id) && !profile.designation_mr && !profile.designation_en) ||
       profile.staff_id.length > 80 ||
       Object.values(profile).some(value => value.length > 180) ||
       typeof (input?.active ?? true) !== 'boolean' ||
       typeof (input?.profile_verified ?? false) !== 'boolean' ||
       (designationId !== '' && !UUID_PATTERN.test(designationId)) ||
-      (requireDesignation && !designationId) ||
+      (!isNagarsevak && requireDesignation && !designationId) ||
+      (!isNagarsevak && !designationId && (!existing || existing.designation_id)) ||
       !Array.isArray(rawWards) ||
       rawWards.some(id => typeof id !== 'string' || !UUID_PATTERN.test(id)) ||
       !Array.isArray(rawPermissions) ||
@@ -352,12 +434,22 @@ async function validateProfile(config, input, { requireDesignation = false, exis
         !rawWards.includes(item.ward_id),
       ) ||
       (rawReportsTo !== '' && (typeof rawReportsTo !== 'string' || !UUID_PATTERN.test(rawReportsTo)))) {
-    const error = new Error('Enter a valid mobile number, department, name, designation, and role.')
+    const error = new Error('Enter a valid account type, mobile number, department, name, designation, and reporting officer.')
+    error.status = 400
+    throw error
+  }
+  if (existing?.role === 'nagarsevak' && !isNagarsevak) {
+    const error = new Error('Nagarsevak accounts cannot be converted into departmental staff.')
+    error.status = 400
+    throw error
+  }
+  if (existing?.role !== 'nagarsevak' && isNagarsevak && existing) {
+    const error = new Error('An existing departmental staff account cannot be converted into Nagarsevak.')
     error.status = 400
     throw error
   }
   let designation = null
-  if (designationId && !isNagarsevak) {
+  if (designationId) {
     try {
       designation = await getConfiguredDesignation(config, departmentId, designationId)
       profile.designation_mr = designation.name_mr || ''
@@ -376,23 +468,43 @@ async function validateProfile(config, input, { requireDesignation = false, exis
     throw error
   }
   const wards = [...new Set(rawWards)]
-  if (isNagarsevak && wards.length === 0) {
-    const error = new Error('Assign at least one authorized ward to a Nagarsevak account.')
+  if (isNagarsevak && (!wards.length || rawPermissions.length)) {
+    const error = new Error('Assign at least one ward to Nagarsevak and do not grant complaint modification permissions.')
     error.status = 400
     throw error
+  }
+  if (isNagarsevak) {
+    const activeWardQuery = new URLSearchParams({
+      select: 'id',
+      id: `in.(${wards.join(',')})`,
+      is_active: 'eq.true',
+    })
+    const activeWards = await request(config, `/rest/v1/wards?${activeWardQuery}`)
+    if (!Array.isArray(activeWards) || activeWards.length !== wards.length) {
+      const error = new Error('Nagarsevak must be assigned only active wards.')
+      error.status = 400
+      throw error
+    }
+    profile.designation_mr = 'नगरसेवक'
+    profile.designation_en = 'Nagarsevak'
   }
   const preservingExistingConfiguration = Boolean(existing) &&
     existing.department_id === departmentId &&
     (!designationId || designationId === existing.designation_id) &&
     (!existing.designation_id || !designation)
-  const derivedRole = designation?.account_role || (preservingExistingConfiguration ? existing.role : '')
-  if (designation && input?.role && input.role !== designation.account_role) {
-    const error = new Error('The account role must match the selected designation configuration.')
+  const derivedRole = isNagarsevak
+    ? 'nagarsevak'
+    : designation?.account_role || (preservingExistingConfiguration ? existing.role : '')
+  if (input?.role && input.role !== derivedRole) {
+    const error = new Error('The submitted role does not match the server-derived account type.')
     error.status = 400
     throw error
   }
-  if (!isNagarsevak && !CONFIGURED_STAFF_ROLES.includes(derivedRole) && !preservingExistingConfiguration) {
-    const error = new Error('Select a designation with a configured hierarchy level and account role.')
+  if (!isNagarsevak && (
+    (!designation && !preservingExistingConfiguration) ||
+    (!preservingExistingConfiguration && !CONFIGURED_STAFF_ROLES.includes(derivedRole))
+  )) {
+    const error = new Error('Select an active designation with a configured hierarchy level.')
     error.status = 409
     throw error
   }
@@ -404,73 +516,56 @@ async function validateProfile(config, input, { requireDesignation = false, exis
     throw error
   }
   const permissions = rawPermissions.map(item => ({ permission_code: item.permission_code, ward_id: item.ward_id }))
-  const reportsTo = rawReportsTo || null
-  if (reportsTo) {
+  const effectiveDesignationId = isNagarsevak
+    ? null
+    : designationId || (preservingExistingConfiguration ? existing.designation_id : null)
+  let reportsTo = rawReportsTo || null
+  if (isNagarsevak) {
+    const mainAdministrator = await getMainSystemAdministrator(config)
+    if (reportsTo && reportsTo !== mainAdministrator.user_id) {
+      const error = new Error('Nagarsevak must report directly to the Main System Administrator.')
+      error.status = 400
+      throw error
+    }
+    reportsTo = mainAdministrator.user_id
+  } else if (reportsTo) {
     if (existing?.user_id === reportsTo) {
       const error = new Error('A staff member cannot be their own reporting officer.')
       error.status = 400
       throw error
     }
     const unchangedUnconfiguredRelationship = !designation &&
-      existing?.designation_id === (designationId || existing?.designation_id) &&
-      existing.department_id === departmentId &&
-      existing.reports_to_user_id === reportsTo
-    if (!designation && !unchangedUnconfiguredRelationship) {
-      const error = new Error('Configure the staff member designation hierarchy before assigning a reporting officer.')
-      error.status = 409
-      throw error
-    }
-    if (unchangedUnconfiguredRelationship) {
-      const profileVerified = input?.profile_verified === true
-      return {
-        profile: {
-          ...profile,
-          department_id: departmentId,
-          designation_id: designationId || null,
-          mobile_e164: mobile,
-          official_contact_number: officialContact,
-          role: derivedRole,
-          active: input?.active !== false,
-          approved: input?.active !== false && profileVerified,
-          profile_verified: profileVerified,
-        },
-        wardIds: wards,
-        permissions,
-        reportsTo,
+      preservingExistingConfiguration &&
+      existing?.reports_to_user_id === reportsTo
+    if (!unchangedUnconfiguredRelationship) {
+      if (!designation) {
+        const error = new Error('Configure the designation hierarchy before assigning a reporting officer.')
+        error.status = 409
+        throw error
       }
-    }
-    const managerQuery = new URLSearchParams({
-      select: 'user_id,department_id,designation_id,active,approved,force_password_change,designation:staff_designations!staff_profiles_designation_id_fkey(hierarchy_level,account_role,is_active)',
-      user_id: `eq.${reportsTo}`,
-      department_id: `eq.${departmentId}`,
-      active: 'eq.true',
-      approved: 'eq.true',
-      force_password_change: 'eq.false',
-      limit: '1',
-    })
-    const [manager] = await request(config, `/rest/v1/staff_profiles?${managerQuery}`)
-    if (!manager || !manager.designation?.is_active ||
-        !Number.isInteger(manager.designation.hierarchy_level) ||
-        !CONFIGURED_STAFF_ROLES.includes(manager.designation.account_role)) {
-      const error = new Error('Select an active, approved eligible reporting officer from the selected department.')
-      error.status = 400
-      throw error
-    }
-    if (manager.designation.hierarchy_level >= designation.hierarchy_level) {
-      const error = new Error('A reporting officer must have a higher hierarchy rank in the same department.')
-      error.status = 400
-      throw error
+      const eligible = await listEligibleReportingOfficers(config, departmentId, designationId, existing?.user_id || '')
+      if (!eligible.some(row => row.user_id === reportsTo)) {
+        const error = new Error('Select an active, approved officer with a higher rank in the same department.')
+        error.status = 400
+        throw error
+      }
+      if (await reportingRelationshipWouldCycle(config, existing?.user_id, reportsTo)) {
+        const error = new Error('The reporting relationship would create a cycle.')
+        error.status = 400
+        throw error
+      }
     }
   }
   const profileVerified = input?.profile_verified === true
   return {
     profile: {
       ...profile,
+      account_type: isNagarsevak ? 'nagarsevak' : 'departmental',
       department_id: isNagarsevak ? null : departmentId,
-      designation_id: designationId || null,
+      designation_id: effectiveDesignationId,
       mobile_e164: mobile,
       official_contact_number: officialContact,
-      role: isNagarsevak ? role : derivedRole,
+      role: derivedRole,
       active: input?.active !== false,
       approved: input?.active !== false && profileVerified,
       profile_verified: profileVerified,
@@ -820,6 +915,9 @@ export async function getStaffDashboard(config, userId, staff) {
   const filters = isMainAdministrator
     ? [`department_id.in.(${departments.map(department => department.id).join(',')})`, 'department_id.is.null']
     : scopes.map(scope => `and(department_id.eq.${scope.department_id},ward_id.eq.${scope.ward_id})`)
+  if (isNagarsevak && wards.length) {
+    filters.push(`and(department_id.is.null,ward_id.in.(${wards.map(ward => ward.id).join(',')}))`)
+  }
   const filter = `(${filters.join(',')})`
   const complaintQuery = new URLSearchParams({
     select: 'id,reference_number,department_id,ward_id,title,description,category,subcategory,severity,status,routing_status,latitude,longitude,formatted_address,location_source,location_accuracy_meters,location_verified,photo_path,sla_due_at,sla_status,breached_at,escalation_status,last_escalated_at,resolution_remarks,created_at,submitted_at,updated_at',
@@ -831,7 +929,7 @@ export async function getStaffDashboard(config, userId, staff) {
   const complaintPath = `/rest/v1/complaints?${complaintQuery}`
   let complaints
   try {
-    complaints = isMainAdministrator
+    complaints = isMainAdministrator || isNagarsevak
       ? await listAllPages(config, complaintPath)
       : await request(config, complaintPath)
   } catch (error) {
@@ -844,7 +942,7 @@ export async function getStaffDashboard(config, userId, staff) {
     })
     if (assignedComplaintIds) legacyQuery.set('id', `in.(${assignedComplaintIds.join(',')})`)
     const legacyPath = `/rest/v1/complaints?${legacyQuery}`
-    complaints = isMainAdministrator
+    complaints = isMainAdministrator || isNagarsevak
       ? await listAllPages(config, legacyPath)
       : await request(config, legacyPath)
   }
@@ -944,6 +1042,11 @@ export async function manageComplaint(config, actorId, complaintId, input) {
   const [actor] = await request(config, `/rest/v1/staff_profiles?${actorQuery}`)
   if (!actor) {
     const error = new Error('Authorized municipal staff account required.')
+    error.status = 403
+    throw error
+  }
+  if (actor.role === 'nagarsevak' && !actor.is_main_system_admin) {
+    const error = new Error('Nagarsevak oversight is read-only.')
     error.status = 403
     throw error
   }
