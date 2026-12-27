@@ -130,8 +130,8 @@ export async function setStaffDesignationActive(designationId, active) {
   })
 }
 
-export async function getEligibleReportingOfficers(departmentId, designationId, staffUserId = '') {
-  const query = new URLSearchParams({ designation_id: designationId })
+export async function getEligibleReportingOfficers(departmentId, hierarchyLevel, staffUserId = '') {
+  const query = new URLSearchParams({ hierarchy_level: String(hierarchyLevel) })
   if (staffUserId) query.set('staff_user_id', staffUserId)
   return request(`/api/admin/reporting-officers/${encodeURIComponent(departmentId)}?${query}`)
 }

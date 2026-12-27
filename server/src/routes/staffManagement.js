@@ -76,7 +76,7 @@ router.get('/designations/department/:departmentId', handleAdmin(async ({ config
 ))
 router.get('/staff', handleAdmin(async ({ config }) => listStaffDirectory(config)))
 router.get('/reporting-officers/:departmentId', handleAdmin(async ({ config, req }) =>
-  listEligibleReportingOfficers(config, req.params.departmentId, req.query.designation_id, req.query.staff_user_id),
+  listEligibleReportingOfficers(config, req.params.departmentId, req.query.hierarchy_level, req.query.staff_user_id),
 ))
 router.get('/system-settings', handleAdmin(async ({ config }) => listSystemSettings(config)))
 router.get('/dashboard', handleAdmin(async ({ config, userId, staff }) =>
