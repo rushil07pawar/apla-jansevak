@@ -18,7 +18,7 @@ import {
 
 const router = Router()
 const genericFailure = { message: 'Unable to sign in with those credentials.' }
-const invalidMobile = { message: 'Enter a valid Indian mobile number using exactly 10 digits.' }
+const invalidMobile = { message: 'Enter exactly 10 digits after the fixed +91 prefix.' }
 const ip = req => req.ip || 'unknown'
 const adminSupabasePaths = {
   setupState: '/rest/v1/main_admin_setup_state',

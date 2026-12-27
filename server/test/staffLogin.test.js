@@ -4,6 +4,15 @@ import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { createApp } from '../src/app.js'
 import { makePasswordCredential } from '../src/lib/customStaffAuth.js'
+import { normalizeIndianMobile } from '../src/lib/staffAuth.js'
+
+test('staff mobile normalization is idempotent and accepts only a valid national number', () => {
+  assert.equal(normalizeIndianMobile('9876543210'), '+919876543210')
+  assert.equal(normalizeIndianMobile('+919876543210'), '+919876543210')
+  for (const mobile of ['987654321', '98765432100', '+91+919876543210', '987 6543210', '987-6543210']) {
+    assert.equal(normalizeIndianMobile(mobile), null)
+  }
+})
 
 test('custom staff login uses normalized mobile, hashed credentials, and revocable server sessions', async () => {
   const originalFetch = globalThis.fetch
@@ -120,7 +129,7 @@ test('custom staff login uses normalized mobile, hashed credentials, and revocab
     const unauthorized = await originalFetch(`${origin}/api/staff/dashboard`)
     assert.equal(unauthorized.status, 401)
 
-    const success = await login()
+    const success = await login('+919876543210')
     assert.equal(success.status, 200)
     const successData = await success.json()
     assert.equal(successData.session.token_type, 'bearer')
@@ -172,8 +181,10 @@ test('custom staff login uses normalized mobile, hashed credentials, and revocab
     })
     assert.equal(revokedSessionRequest.status, 401)
 
-    const invalidMobile = await login('+919876543210')
-    assert.equal(invalidMobile.status, 400)
+    for (const invalidMobile of ['987654321', '98765432100', '+91+919876543210', '987 6543210']) {
+      const response = await login(invalidMobile)
+      assert.equal(response.status, 400)
+    }
     assert.equal(authEndpointRequests, 0)
     assert.doesNotMatch(JSON.stringify(logEntries), /test-only-password|wrong-password|test-server-secret/)
 

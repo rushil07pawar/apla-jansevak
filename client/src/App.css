@@ -580,11 +580,51 @@
   line-height: 1.5;
 }
 
+.staff-phone-input {
+  min-height: 46px;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  background: #fff;
+  border: 1px solid #cbd9d2;
+  border-radius: 8px;
+}
+
+.staff-phone-input:focus-within {
+  border-color: var(--green);
+  outline: 3px solid rgba(17, 101, 83, 0.14);
+}
+
+.staff-phone-input.is-invalid {
+  border-color: var(--error);
+}
+
+.staff-phone-prefix {
+  flex: 0 0 auto;
+  padding: 0 0 0 12px;
+  color: #1d332e;
+  font-size: 15px;
+  font-weight: 400;
+}
+
+.field .staff-phone-input input {
+  min-width: 0;
+  padding-left: 8px;
+  border: 0;
+  border-radius: 0;
+  outline: 0;
+}
+
 .field input:focus,
 .field select:focus,
 .field textarea:focus {
   border-color: var(--green);
   outline: 3px solid rgba(17, 101, 83, 0.14);
+}
+
+.field .staff-phone-input input:focus {
+  border: 0;
+  outline: 0;
 }
 
 .password-input-wrap {

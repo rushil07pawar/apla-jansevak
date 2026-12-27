@@ -8,6 +8,7 @@ import { getCitizenIdentity, getMainAdministratorSetupStatus, registerCitizen, s
 import { getComplaint, getComplaintConfiguration, submitComplaint } from './lib/complaints'
 import { createAdminDepartment, createStaffAccount, createStaffDesignation, deleteAdminSystemSetting, getAdminAuditLogs, getAdminDashboard, getAdminDepartments, getAdminDesignations, getAdminDesignationsForDepartment, getAdminStaff, getAdminSystemSettings, getAdminWards, getEligibleReportingOfficers, getStaffComplaintPhotoUrl, getStaffDashboard, saveAdminSystemSetting, setAdminStaffPassword, setStaffAccountActive, setStaffDesignationActive, takeComplaintAction, updateAdminDepartment, updateStaffAccount, updateStaffDesignation } from './lib/staffManagement'
 import { isSupabaseConfigured, requireSupabase } from './lib/supabaseClient'
+import { isValidStaffMobile, staffMobileDigitsFromInput } from './lib/staffMobile'
 import './App.css'
 
 const complaintCategories = []
@@ -272,11 +273,12 @@ function StaffAuth() {
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
   const navigate = useNavigate()
+  const validMobile = isValidStaffMobile(mobile)
 
   async function handleSubmit(event) {
     event.preventDefault()
-    if (!/^[6-9][0-9]{9}$/.test(mobile)) {
-      setMessage('Enter a valid Indian mobile number using exactly 10 digits, without +91.')
+    if (!validMobile) {
+      setMessage('Enter exactly 10 digits after the fixed +91 prefix.')
       return
     }
     setBusy(true)
@@ -309,19 +311,24 @@ function StaffAuth() {
         <form className="form-card" onSubmit={handleSubmit} noValidate>
           <label className="field">
             <span>Registered mobile number</span>
-            <input
-              type="text"
-              inputMode="numeric"
-              autoComplete="username"
-              placeholder="9876543210"
-              pattern="[6-9][0-9]{9}"
-              maxLength={10}
-              value={mobile}
-              onChange={event => setMobile(event.target.value)}
-              aria-invalid={Boolean(mobile) && !/^[6-9][0-9]{0,9}$/.test(mobile)}
-              required
-            />
-            <small className="field-hint">Enter exactly 10 digits, without +91, spaces, or symbols.</small>
+            <span className={`staff-phone-input${Boolean(mobile) && !validMobile ? ' is-invalid' : ''}`}>
+              <span className="staff-phone-prefix" aria-hidden="true">+91</span>
+              <input
+                type="text"
+                inputMode="numeric"
+                autoComplete="username"
+                placeholder="9876543210"
+                pattern="[6-9][0-9]{9}"
+                maxLength={13}
+                value={mobile}
+                onChange={event => setMobile(current => staffMobileDigitsFromInput(event.target.value, current))}
+                aria-invalid={Boolean(mobile) && !validMobile}
+                required
+              />
+            </span>
+            {Boolean(mobile) && !validMobile
+              ? <small className="field-error" role="alert">Enter exactly 10 digits after +91.</small>
+              : <small className="field-hint">Enter exactly 10 digits. The +91 prefix is fixed.</small>}
           </label>
           <label className="field"><span>Password</span><span className="password-input-wrap"><input type={showPassword ? 'text' : 'password'} autoComplete="current-password" value={password} onChange={event => setPassword(event.target.value)} required /><button className="password-visibility" type="button" onClick={() => setShowPassword(value => !value)} aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword}>{showPassword ? <EyeOff size={19} /> : <Eye size={19} />}</button></span></label>
           <button className="button button-primary form-submit" type="submit" disabled={busy || !mobile || !password}>{busy ? 'Please wait…' : 'Staff Login'} <ArrowRight size={18} /></button>
@@ -1819,6 +1826,14 @@ function StaffManagement({ initialTab = null, initialHash = '' }) {
       setMessage('Set matching staff passwords between 8 and 128 characters.')
       return
     }
+    if (!isValidStaffMobile(profile.mobile_e164)) {
+      setMessage('Enter exactly 10 digits after the fixed +91 prefix for the staff login mobile number.')
+      return
+    }
+    if (profile.official_contact_number && !isValidStaffMobile(profile.official_contact_number)) {
+      setMessage('Enter exactly 10 digits after the fixed +91 prefix for the official contact number.')
+      return
+    }
     if (!window.confirm(`${editingId ? 'Save changes to' : 'Create'} this staff account and its ward/permission assignments?`)) return
     setBusy(true)
     setMessage('')
@@ -2069,7 +2084,7 @@ function StaffManagement({ initialTab = null, initialHash = '' }) {
           </section>
           {passwordTarget && <form className="form-card staff-editor" onSubmit={submitAdminPassword}>
             <h2>Set staff password</h2>
-            <p className="field-hint">The password is saved by Supabase Auth and is never stored in the staff profile. No phone or email verification is sent.</p>
+            <p className="field-hint">The password is salted and hashed for staff login, never stored in plaintext. No phone or email verification is sent.</p>
             <label className="field"><span>Staff mobile username</span><input value={passwordTarget.mobile} readOnly /></label>
             <label className="field"><span>New password (8–128 characters)</span><input type="password" autoComplete="new-password" value={adminPassword} onChange={event => setAdminPassword(event.target.value)} minLength="8" maxLength="128" required /></label>
             <label className="field"><span>Confirm new password</span><input type="password" autoComplete="new-password" value={confirmAdminPassword} onChange={event => setConfirmAdminPassword(event.target.value)} minLength="8" maxLength="128" required /></label>
@@ -2077,7 +2092,7 @@ function StaffManagement({ initialTab = null, initialHash = '' }) {
           </form>}
           <form className="form-card staff-editor" onSubmit={submitProfile}>
             <h2>{editingId ? 'Edit staff profile' : 'Create staff account'}</h2>
-            <p className="field-hint">The mobile number is the username. An administrator sets the password; no phone or email verification is required. Passwords are stored only in Supabase Auth, never in the staff profile.</p>
+            <p className="field-hint">The mobile number is the username. An administrator sets the password; no phone or email verification is required. Staff passwords are salted and hashed, never stored in plaintext.</p>
             <div className="management-form-grid">
               <label className="field"><span>Staff ID</span><input value={profile.staff_id} onChange={event => setProfile({ ...profile, staff_id: event.target.value })} maxLength="80" /></label>
               {!editingId
@@ -2088,12 +2103,12 @@ function StaffManagement({ initialTab = null, initialHash = '' }) {
               <label className="field"><span>Full name (English)</span><input value={profile.full_name_en} onChange={event => setProfile({ ...profile, full_name_en: event.target.value })} /></label>
               <label className="field"><span>Designation</span><select required={!isNagarsevakAccount && (!editingId || Boolean(profile.designation_id))} disabled={isNagarsevakAccount || designationOptionsLoading || Boolean(designationOptionsError)} value={profile.designation_id} onChange={event => chooseDesignation(event.target.value)}><option value="">{isNagarsevakAccount ? 'Nagarsevak (organization-wide)' : designationOptionsLoading ? 'Loading designations…' : designationOptionsError ? 'Designations could not be loaded' : !profile.department_id ? 'Select department first' : departmentDesignations.length ? 'Select designation' : 'No designations configured for this department. Please add a designation first.'}</option>{departmentDesignations.map(designation => <option key={designation.id} value={designation.id}>{`${designation.name_mr || 'Marathi name unavailable'} – ${designation.name_en || 'English name unavailable'}`}</option>)}</select>{designationOptionsError && <small className="field-error" role="alert">{designationOptionsError}</small>}{!designationOptionsLoading && !designationOptionsError && profile.department_id && !departmentDesignations.length && !isNagarsevakAccount && <small className="field-hint">No designations configured for this department. Please add a designation first.</small>}</label>
               <label className="field"><span>Hierarchy Level (lower number = more senior)</span><input type="number" min={isNagarsevakAccount ? 1 : 2} max="2147483647" step="1" required value={profile.hierarchy_level} readOnly={isNagarsevakAccount} onChange={event => changeStaffHierarchyLevel(event.target.value)} /><small className="field-hint">{isNagarsevakAccount ? 'Nagarsevak is organization-wide and occupies rank 1 above departmental staff.' : 'Enter a positive staff-specific rank; departmental staff use rank 2 or higher so Nagarsevak remains above them.'}</small></label>
-              <label className="field"><span>Staff login mobile (10 digits)</span><input type="text" inputMode="numeric" placeholder="9876543210" pattern="[6-9][0-9]{9}" maxLength={10} required disabled={Boolean(editingId)} value={profile.mobile_e164} onChange={event => setProfile({ ...profile, mobile_e164: event.target.value })} /><small className="field-hint">Enter exactly 10 digits. The server stores it in Supabase's normalized +91 format.</small></label>
+              <label className="field"><span>Staff login mobile</span><span className={`staff-phone-input${Boolean(profile.mobile_e164) && !isValidStaffMobile(profile.mobile_e164) ? ' is-invalid' : ''}`}><span className="staff-phone-prefix" aria-hidden="true">+91</span><input type="text" inputMode="numeric" placeholder="9876543210" pattern="[6-9][0-9]{9}" maxLength={13} required disabled={Boolean(editingId)} value={profile.mobile_e164} onChange={event => setProfile(current => ({ ...current, mobile_e164: staffMobileDigitsFromInput(event.target.value, current.mobile_e164) }))} aria-invalid={Boolean(profile.mobile_e164) && !isValidStaffMobile(profile.mobile_e164)} /></span>{Boolean(profile.mobile_e164) && !isValidStaffMobile(profile.mobile_e164) ? <small className="field-error" role="alert">Enter exactly 10 digits after +91.</small> : <small className="field-hint">Enter exactly 10 digits after the fixed +91 prefix.</small>}</label>
               {!editingId && <>
                 <label className="field"><span>Password (8–128 characters)</span><input type="password" autoComplete="new-password" minLength="8" maxLength="128" required value={initialPassword} onChange={event => setInitialPassword(event.target.value)} /></label>
                 <label className="field"><span>Confirm password</span><input type="password" autoComplete="new-password" minLength="8" maxLength="128" required value={confirmInitialPassword} onChange={event => setConfirmInitialPassword(event.target.value)} /></label>
               </>}
-              <label className="field"><span>Official contact number (10 digits)</span><input type="text" inputMode="numeric" placeholder="9876543210" pattern="[6-9][0-9]{9}" maxLength={10} value={profile.official_contact_number} onChange={event => setProfile({ ...profile, official_contact_number: event.target.value })} /><small className="field-hint">Enter exactly 10 digits; this number is not shown to citizens.</small></label>
+              <label className="field"><span>Official contact number</span><span className={`staff-phone-input${Boolean(profile.official_contact_number) && !isValidStaffMobile(profile.official_contact_number) ? ' is-invalid' : ''}`}><span className="staff-phone-prefix" aria-hidden="true">+91</span><input type="text" inputMode="numeric" placeholder="9876543210" pattern="[6-9][0-9]{9}" maxLength={13} value={profile.official_contact_number} onChange={event => setProfile(current => ({ ...current, official_contact_number: staffMobileDigitsFromInput(event.target.value, current.official_contact_number) }))} aria-invalid={Boolean(profile.official_contact_number) && !isValidStaffMobile(profile.official_contact_number)} /></span>{Boolean(profile.official_contact_number) && !isValidStaffMobile(profile.official_contact_number) ? <small className="field-error" role="alert">Enter exactly 10 digits after +91.</small> : <small className="field-hint">Optional; enter exactly 10 digits after +91. This number is not shown to citizens.</small>}</label>
               <label className="field"><span>Reporting officer</span><select required={!editingId || isNagarsevakAccount} value={isNagarsevakAccount ? selectedMainAdministrator?.user_id || '' : profile.reports_to_user_id} disabled={isNagarsevakAccount || !profile.department_id || !validStaffHierarchyLevel || reportingLoading || Boolean(reportingError)} onChange={event => setProfile({ ...profile, reports_to_user_id: event.target.value })}><option value="">{isNagarsevakAccount ? selectedMainAdministrator ? 'Main System Administrator' : 'Main System Administrator profile unavailable' : reportingLoading ? 'Loading eligible reporting officers…' : reportingError ? 'Reporting officers could not be loaded' : !validStaffHierarchyLevel ? 'Enter hierarchy level first' : eligibleReportingOfficers.length ? 'Select reporting officer' : "No eligible reporting officer found. Create the senior officer's staff account first."}</option>{isNagarsevakAccount ? selectedMainAdministrator && <option value={selectedMainAdministrator.user_id}>{`${selectedMainAdministrator.full_name_en || selectedMainAdministrator.full_name_mr || selectedMainAdministrator.staff_id} – ${selectedMainAdministrator.designation_en || selectedMainAdministrator.designation_mr || 'Main System Administrator'} – Main System Administrator`}</option> : eligibleReportingOfficers.map(row => <option key={row.user_id} value={row.user_id}>{`${row.full_name_en || row.full_name_mr || row.staff_id} – ${row.designation?.name_en || row.designation_en || (row.role === 'nagarsevak' ? 'Nagarsevak' : 'Designation unavailable')} – ${row.role === 'nagarsevak' ? 'Organization-wide' : row.department?.name || row.department?.name_mr || 'Department unavailable'}`}</option>)}</select>{isNagarsevakAccount && !selectedMainAdministrator && <small className="field-error" role="alert">The active Main System Administrator profile could not be loaded.</small>}{reportingError && <small className="field-error" role="alert">{reportingError}</small>}{!isNagarsevakAccount && profile.department_id && validStaffHierarchyLevel && !reportingLoading && !reportingError && !eligibleReportingOfficers.length && <small className="field-error" role="alert">No eligible reporting officer found. Create the senior officer's staff account first.</small>}</label>
             </div>
             <fieldset className="management-fieldset" id="ward-management"><legend>Authorized wards</legend><div className="ward-checkboxes">{state.wards.map(ward => <label key={ward.id}><input type="checkbox" checked={profile.ward_ids.includes(ward.id)} disabled={!ward.is_active && !profile.ward_ids.includes(ward.id)} onChange={() => toggleWard(ward.id)} /> Ward {String(ward.ward_number).padStart(2, '0')} · {ward.ward_name}{!ward.is_active && ' (inactive)'}</label>)}</div></fieldset>
@@ -2105,7 +2120,7 @@ function StaffManagement({ initialTab = null, initialHash = '' }) {
               })}{!isNagarsevakAccount && !profile.ward_ids.length && <p className="field-hint">Choose wards before granting complaint permissions.</p>}</fieldset>
             <label className="verification-check"><input type="checkbox" checked={profile.profile_verified} onChange={event => setProfile({ ...profile, profile_verified: event.target.checked })} /><span>Names, staff ID, designation, and reporting details have been verified against the official directory. Unverified profiles remain unapproved.</span></label>
             <label className="verification-check"><input type="checkbox" checked={profile.active} onChange={event => setProfile({ ...profile, active: event.target.checked })} /><span>Account active</span></label>
-            <div className="editor-actions"><button className="button button-primary" type="submit" disabled={busy || !profile.mobile_e164 || !validStaffHierarchyLevel || (isNagarsevakAccount ? !selectedMainAdministrator || !profile.ward_ids.length : !profile.department_id || !profile.designation_id)}>{busy ? 'Saving…' : editingId ? 'Save staff changes' : 'Create staff account'}</button>{editingId && <button className="button button-secondary" type="button" onClick={cancelEdit}>Cancel</button>}</div>
+            <div className="editor-actions"><button className="button button-primary" type="submit" disabled={busy || !isValidStaffMobile(profile.mobile_e164) || Boolean(profile.official_contact_number && !isValidStaffMobile(profile.official_contact_number)) || !validStaffHierarchyLevel || (isNagarsevakAccount ? !selectedMainAdministrator || !profile.ward_ids.length : !profile.department_id || !profile.designation_id)}>{busy ? 'Saving…' : editingId ? 'Save staff changes' : 'Create staff account'}</button>{editingId && <button className="button button-secondary" type="button" onClick={cancelEdit}>Cancel</button>}</div>
           </form>
           <div className="directory-controls" id="user-management">
             <label className="field"><span>Search staff by name, ID, or designation</span><div className="search-field"><Search size={18} /><input value={search} onChange={event => setSearch(event.target.value)} /></div></label>

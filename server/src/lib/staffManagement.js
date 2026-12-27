@@ -40,6 +40,20 @@ async function request(config, path, options = {}) {
   return data
 }
 
+async function ensureMobileAvailable(config, mobile, userId) {
+  const query = new URLSearchParams({
+    select: 'user_id',
+    mobile_e164: `eq.${mobile}`,
+    limit: '1',
+  })
+  const [matchingProfile] = await request(config, `/rest/v1/staff_profiles?${query}`)
+  if (matchingProfile && matchingProfile.user_id !== userId) {
+    const error = new Error('This mobile number is already registered to a staff account.')
+    error.status = 409
+    throw error
+  }
+}
+
 export async function authorizeMainAdministrator(req) {
   const config = staffAuthConfig()
   const token = req.get('authorization')?.match(/^Bearer\s+(.+)$/i)?.[1]
@@ -401,6 +415,11 @@ export async function listStaffDirectory(config) {
 
 async function validateProfile(config, input, { requireDesignation = false, existing = null } = {}) {
   const mobile = normalizeIndianMobile(input?.mobile_e164)
+  if (!mobile) {
+    const error = new Error('Enter exactly 10 digits after the fixed +91 prefix for the staff login mobile number.')
+    error.status = 400
+    throw error
+  }
   const requestedType = input?.account_type
   const accountType = requestedType === undefined && existing?.role === 'nagarsevak'
     ? 'nagarsevak'
@@ -427,7 +446,7 @@ async function validateProfile(config, input, { requireDesignation = false, exis
   const rawPermissions = input?.permissions ?? []
   const rawReportsTo = input?.reports_to_user_id ?? ''
   if ((requestedType !== undefined && !ACCOUNT_TYPES.includes(requestedType)) ||
-      !mobile || (!isNagarsevak && !UUID_PATTERN.test(departmentId)) ||
+      (!isNagarsevak && !UUID_PATTERN.test(departmentId)) ||
       (isNagarsevak && (departmentId || designationId)) ||
       !validHierarchyLevel ||
       !officialContact ||
@@ -654,6 +673,7 @@ async function deleteAuthUser(config, userId) {
 export async function createStaffAccount(config, actorId, input) {
   const normalized = await validateProfile(config, input, { requireDesignation: true })
   const password = validateStaffPassword(input?.password)
+  await ensureMobileAvailable(config, normalized.profile.mobile_e164)
   const authPassword = `${randomBytes(48).toString('base64url')}A1!`
   const authUser = await createAuthUser(config, normalized.profile.mobile_e164, authPassword)
   if (!authUser?.id) throw new Error('Supabase Auth did not return the new staff user ID.')
@@ -696,6 +716,7 @@ export async function updateStaffAccount(config, actorId, staffUserId, input) {
   const normalized = await validateProfile(config, input, { existing })
   const mobileChanged = existing.mobile_e164 !== normalized.profile.mobile_e164
   if (mobileChanged) {
+    await ensureMobileAvailable(config, normalized.profile.mobile_e164, staffUserId)
     await request(config, `/auth/v1/admin/users/${encodeURIComponent(staffUserId)}`, {
       method: 'PUT',
       body: JSON.stringify({ phone: normalized.profile.mobile_e164, phone_confirm: false }),

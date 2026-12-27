@@ -1,8 +1,8 @@
-const INDIAN_MOBILE = /^[6-9][0-9]{9}$/
+const INDIAN_MOBILE = /^(?:\+91)?[6-9][0-9]{9}$/
 
 export function normalizeIndianMobile(value) {
   if (typeof value !== 'string' || !INDIAN_MOBILE.test(value)) return null
-  return `+91${value}`
+  return value.startsWith('+91') ? value : `+91${value}`
 }
 
 export function fixedWindowRateLimit({ windowMs, max, key }) {

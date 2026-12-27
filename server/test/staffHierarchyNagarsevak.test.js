@@ -237,6 +237,8 @@ test('staff profile rank is saved independently of designation hierarchy and is 
   const seniorUserId = '11111111-1111-4111-8111-111111111111'
   const nagarsevakId = '99999999-9999-4999-8999-999999999999'
   let staffSaved = false
+  let duplicateMobile = false
+  let authCreationCount = 0
   globalThis.fetch = async (input, options = {}) => {
     const url = new URL(input)
     if (url.pathname === '/rest/v1/staff_designations') {
@@ -250,6 +252,7 @@ test('staff profile rank is saved independently of designation hierarchy and is 
       }])
     }
     if (url.pathname === '/auth/v1/admin/users') {
+      authCreationCount += 1
       assert.equal(options.method, 'POST')
       const body = JSON.parse(options.body)
       assert.equal(body.phone, '+919876543210')
@@ -260,6 +263,7 @@ test('staff profile rank is saved independently of designation hierarchy and is 
     if (url.pathname === '/rest/v1/rpc/manage_staff_directory_hierarchical') {
       const body = JSON.parse(options.body)
       assert.equal(body.p_staff_user_id, seniorUserId)
+      assert.equal(body.p_profile.mobile_e164, '+919876543210')
       assert.equal(body.p_profile.designation_id, seniorDesignationId)
       assert.equal(body.p_profile.role, 'assigned_staff')
       assert.equal(body.p_profile.hierarchy_level, 2)
@@ -283,6 +287,9 @@ test('staff profile rank is saved independently of designation hierarchy and is 
       return Response.json({})
     }
     if (url.pathname === '/rest/v1/staff_profiles') {
+      if (url.searchParams.has('mobile_e164')) {
+        return Response.json(duplicateMobile ? [{ user_id: 'existing-staff-user' }] : [])
+      }
       if (url.searchParams.get('role') === 'eq.nagarsevak') {
         return Response.json([{
           user_id: nagarsevakId,
@@ -323,6 +330,23 @@ test('staff profile rank is saved independently of designation hierarchy and is 
       password: 'Abcd1234',
     })
     assert.equal(created.profile.user_id, seniorUserId)
+    duplicateMobile = true
+    await assert.rejects(
+      () => createStaffAccount(config, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', {
+        mobile_e164: '+919876543210',
+        department_id: departmentId,
+        designation_id: seniorDesignationId,
+        hierarchy_level: 2,
+        reports_to_user_id: nagarsevakId,
+        full_name_en: 'Duplicate Staff',
+        profile_verified: true,
+        ward_ids: [],
+        permissions: [],
+        password: 'Abcd1234',
+      }),
+      error => error.status === 409 && /already registered/i.test(error.message),
+    )
+    assert.equal(authCreationCount, 1)
     const eligible = await listEligibleReportingOfficers(config, departmentId, 3)
     assert.deepEqual(eligible.map(row => row.user_id), [nagarsevakId, seniorUserId])
   } finally {
@@ -349,6 +373,7 @@ test('staff creation saves the selected reporting officer profile ID with the st
       }])
     }
     if (url.pathname === '/rest/v1/staff_profiles') {
+      if (url.searchParams.has('mobile_e164')) return Response.json([])
       if (url.searchParams.get('role') === 'eq.nagarsevak') return Response.json([])
       return Response.json([{
         user_id: managerId,
@@ -441,6 +466,7 @@ test('Nagarsevak creation stores its actual Main System Administrator as reporti
       return Response.json([{ id: wardId }])
     }
     if (url.pathname === '/rest/v1/staff_profiles') {
+      if (url.searchParams.has('mobile_e164')) return Response.json([])
       assert.equal(url.searchParams.get('is_main_system_admin'), 'eq.true')
       return Response.json([{
         user_id: adminId,
