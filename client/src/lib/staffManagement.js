@@ -1,5 +1,6 @@
 import { requireSupabase } from './supabaseClient'
 import { requireApiUrl } from './apiConfig'
+import { getStaffSession } from './staffSession'
 
 function reportRequestFailure(path, options, error, status) {
   if (!import.meta.env.DEV) return
@@ -18,19 +19,23 @@ function reportRequestFailure(path, options, error, status) {
 }
 
 async function request(path, options = {}) {
-  let sessionResult
-  try {
-    sessionResult = await requireSupabase().auth.getSession()
-  } catch (error) {
-    reportRequestFailure(path, options, error)
-    throw error
+  let accessToken = getStaffSession()?.access_token
+  if (!accessToken) {
+    let sessionResult
+    try {
+      sessionResult = await requireSupabase().auth.getSession()
+    } catch (error) {
+      reportRequestFailure(path, options, error)
+      throw error
+    }
+    const { data: { session }, error: sessionError } = sessionResult
+    if (sessionError) {
+      reportRequestFailure(path, options, sessionError)
+      throw sessionError
+    }
+    accessToken = session?.access_token
   }
-  const { data: { session }, error: sessionError } = sessionResult
-  if (sessionError) {
-    reportRequestFailure(path, options, sessionError)
-    throw sessionError
-  }
-  if (!session?.access_token) {
+  if (!accessToken) {
     const error = new Error('Sign in with an authorized municipal staff account.')
     reportRequestFailure(path, options, error, 401)
     throw error
@@ -41,7 +46,7 @@ async function request(path, options = {}) {
     response = await fetch(`${requireApiUrl()}${path}`, {
       ...options,
       headers: {
-        authorization: `Bearer ${session.access_token}`,
+        authorization: `Bearer ${accessToken}`,
         ...(options.body ? { 'content-type': 'application/json' } : {}),
         ...options.headers,
       },
@@ -77,6 +82,11 @@ export async function takeComplaintAction(complaintId, action) {
     method: 'POST',
     body: JSON.stringify(action),
   })
+}
+
+export async function getStaffComplaintPhotoUrl(complaintId) {
+  const data = await request(`/api/staff/complaints/${encodeURIComponent(complaintId)}/photo`)
+  return data.signed_url
 }
 
 export async function getAdminDepartments() {

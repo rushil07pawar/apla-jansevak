@@ -1,3 +1,5 @@
+import { randomBytes } from 'node:crypto'
+import { isCustomStaffSessionToken, revokeStaffSessions, saveStaffPassword, staffSessionUserId } from './customStaffAuth.js'
 import { normalizeIndianMobile, staffAuthConfig } from './staffAuth.js'
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
@@ -47,18 +49,29 @@ export async function authorizeMainAdministrator(req) {
     throw error
   }
 
-  const userResponse = await fetch(`${config.url}/auth/v1/user`, {
-    headers: { apikey: config.publishableKey, authorization: `Bearer ${token}` },
-  })
-  if (!userResponse.ok) {
-    const error = new Error('Your session is invalid or expired.')
-    error.status = 401
-    throw error
+  let userId
+  if (isCustomStaffSessionToken(token)) {
+    userId = await staffSessionUserId(config, token)
+    if (!userId) {
+      const error = new Error('Your session is invalid or expired.')
+      error.status = 401
+      throw error
+    }
+  } else {
+    const userResponse = await fetch(`${config.url}/auth/v1/user`, {
+      headers: { apikey: config.publishableKey, authorization: `Bearer ${token}` },
+    })
+    if (!userResponse.ok) {
+      const error = new Error('Your session is invalid or expired.')
+      error.status = 401
+      throw error
+    }
+    const user = await userResponse.json()
+    userId = user.id
   }
-  const user = await userResponse.json()
   const query = new URLSearchParams({
     select: 'user_id,staff_id,full_name_mr,full_name_en,designation_id,designation_mr,designation_en,department_id,role,active,approved,force_password_change,is_main_system_admin,mobile_e164,official_contact_number,profile_verified,updated_at',
-    user_id: `eq.${user.id}`,
+    user_id: `eq.${userId}`,
     limit: '1',
   })
   const [staff] = await request(config, `/rest/v1/staff_profiles?${query}`)
@@ -68,7 +81,7 @@ export async function authorizeMainAdministrator(req) {
     error.status = 403
     throw error
   }
-  return { config, userId: user.id, staff }
+  return { config, userId, staff }
 }
 
 export async function listDepartments(config) {
@@ -627,7 +640,7 @@ async function createAuthUser(config, mobile, password) {
     method: 'POST',
     body: JSON.stringify({
       phone: mobile,
-      phone_confirm: true,
+      phone_confirm: false,
       password,
       app_metadata: { account_type: 'staff' },
     }),
@@ -641,11 +654,12 @@ async function deleteAuthUser(config, userId) {
 export async function createStaffAccount(config, actorId, input) {
   const normalized = await validateProfile(config, input, { requireDesignation: true })
   const password = validateStaffPassword(input?.password)
-  const authUser = await createAuthUser(config, normalized.profile.mobile_e164, password)
+  const authPassword = `${randomBytes(48).toString('base64url')}A1!`
+  const authUser = await createAuthUser(config, normalized.profile.mobile_e164, authPassword)
   if (!authUser?.id) throw new Error('Supabase Auth did not return the new staff user ID.')
   try {
     const profile = await manageStaff(config, actorId, 'upsert', authUser.id, normalized)
-    await recordStaffPasswordSet(config, actorId, authUser.id)
+    await saveStaffPassword(config, actorId, authUser.id, password)
     return { profile }
   } catch (error) {
     try { await deleteAuthUser(config, authUser.id) } catch (cleanupError) {
@@ -684,19 +698,18 @@ export async function updateStaffAccount(config, actorId, staffUserId, input) {
   if (mobileChanged) {
     await request(config, `/auth/v1/admin/users/${encodeURIComponent(staffUserId)}`, {
       method: 'PUT',
-      body: JSON.stringify({ phone: normalized.profile.mobile_e164, phone_confirm: true }),
+      body: JSON.stringify({ phone: normalized.profile.mobile_e164, phone_confirm: false }),
     })
   }
   try {
     const profile = await manageStaff(config, actorId, 'upsert', staffUserId, normalized)
-    if (mobileChanged) await recordStaffPasswordSet(config, actorId, staffUserId)
     return { profile }
   } catch (error) {
     if (mobileChanged) {
       try {
         await request(config, `/auth/v1/admin/users/${encodeURIComponent(staffUserId)}`, {
           method: 'PUT',
-          body: JSON.stringify({ phone: existing.mobile_e164, phone_confirm: true }),
+          body: JSON.stringify({ phone: existing.mobile_e164, phone_confirm: false }),
         })
       } catch (rollbackError) {
         error.rollbackError = rollbackError.message
@@ -712,7 +725,9 @@ export async function setStaffActive(config, actorId, staffUserId, active) {
     error.status = 400
     throw error
   }
-  return manageStaff(config, actorId, 'set_active', staffUserId, { profile: { active } })
+  const profile = await manageStaff(config, actorId, 'set_active', staffUserId, { profile: { active } })
+  if (!active) await revokeStaffSessions(config, staffUserId)
+  return profile
 }
 
 export async function setStaffPassword(config, actorId, staffUserId, password) {
@@ -729,25 +744,7 @@ export async function setStaffPassword(config, actorId, staffUserId, password) {
     error.status = 404
     throw error
   }
-  await request(config, `/auth/v1/admin/users/${encodeURIComponent(staffUserId)}`, {
-    method: 'PUT',
-    body: JSON.stringify({ password }),
-  })
-  await recordStaffPasswordSet(config, actorId, staffUserId)
-}
-
-async function recordStaffPasswordSet(config, actorId, staffUserId) {
-  try {
-    await request(config, '/rest/v1/rpc/set_staff_password_ready', {
-      method: 'POST',
-      body: JSON.stringify({ p_actor: actorId, p_staff_user_id: staffUserId }),
-    })
-  } catch (error) {
-    if (error.status === 404) {
-      error.message = 'Password was saved, but the password-audit migration is not applied. Apply 20261106_004_admin_managed_staff_passwords.sql and retry the password setup.'
-    }
-    throw error
-  }
+  await saveStaffPassword(config, actorId, staffUserId, password)
 }
 
 async function authenticatedUser(config, token) {
@@ -770,10 +767,21 @@ export async function authorizeStaffSession(req) {
     error.status = 401
     throw error
   }
-  const user = await authenticatedUser(config, token)
+  const customSession = isCustomStaffSessionToken(token)
+  let userId
+  if (customSession) {
+    userId = await staffSessionUserId(config, token)
+    if (!userId) {
+      const error = new Error('Your session is invalid or expired.')
+      error.status = 401
+      throw error
+    }
+  } else {
+    userId = (await authenticatedUser(config, token)).id
+  }
   const query = new URLSearchParams({
     select: 'user_id,staff_id,full_name_mr,full_name_en,designation_id,designation_mr,designation_en,department_id,role,active,approved,force_password_change,is_main_system_admin',
-    user_id: `eq.${user.id}`,
+    user_id: `eq.${userId}`,
     limit: '1',
   })
   const [staff] = await request(config, `/rest/v1/staff_profiles?${query}`)
@@ -782,12 +790,18 @@ export async function authorizeStaffSession(req) {
     error.status = 403
     throw error
   }
+  if (!customSession &&
+      !(staff.is_main_system_admin === true && staff.role === 'administrator')) {
+    const error = new Error('Sign in with the municipal mobile Login ID and password.')
+    error.status = 401
+    throw error
+  }
   if (staff.is_main_system_admin && staff.role !== 'administrator') {
     const error = new Error('The Main System Administrator profile is invalid. Contact the system owner.')
     error.status = 403
     throw error
   }
-  return { config, userId: user.id, staff }
+  return { config, userId, staff }
 }
 
 export async function getStaffDashboard(config, userId, staff) {
@@ -1026,6 +1040,44 @@ export async function getStaffDashboard(config, userId, staff) {
     return counts
   }, emptyStats())
   return { staff: dashboardStaff, complaints: enriched, staffOptions, departments, wards, stats }
+}
+
+export async function getStaffComplaintPhotoUrl(config, userId, staff, complaintId) {
+  const dashboard = await getStaffDashboard(config, userId, staff)
+  const complaint = dashboard.complaints.find(row => row.id === complaintId)
+  if (!complaint?.photo_path) {
+    const error = new Error('Complaint photo not found or you are not authorized to view it.')
+    error.status = 404
+    throw error
+  }
+  const storagePath = complaint.photo_path.split('/').map(encodeURIComponent).join('/')
+  const response = await fetch(
+    `${config.url}/storage/v1/object/sign/complaint-photos/${storagePath}`,
+    {
+      method: 'POST',
+      headers: {
+        apikey: config.secretKey,
+        authorization: `Bearer ${config.secretKey}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ expiresIn: 60 }),
+    },
+  )
+  if (!response.ok) {
+    const error = new Error('Unable to create a temporary complaint photo link.')
+    error.status = 503
+    throw error
+  }
+  const result = await response.json()
+  if (typeof result.signedURL !== 'string') {
+    const error = new Error('Supabase did not return a temporary complaint photo link.')
+    error.status = 503
+    throw error
+  }
+  const signedUrl = result.signedURL.startsWith('http')
+    ? result.signedURL
+    : `${config.url}/storage/v1${result.signedURL.startsWith('/') ? '' : '/'}${result.signedURL}`
+  return { signed_url: signedUrl }
 }
 
 async function listAllPages(config, path, pageSize = 500) {

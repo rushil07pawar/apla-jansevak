@@ -1,13 +1,19 @@
 import { Router } from 'express'
 import { randomUUID, timingSafeEqual } from 'node:crypto'
 import {
+  createStaffSession,
+  getStaffPasswordCredential,
+  revokeStaffSession,
+  verifyPasswordCredential,
+} from '../lib/customStaffAuth.js'
+import {
   adminSetupKey,
   authorizeStaffLogin,
   fixedWindowRateLimit,
   normalizeIndianMobile,
-  passwordSession,
   staffAuthConfig,
   staffAuthEnvironmentStatus,
+  staffUserIdForMobile,
 } from '../lib/staffAuth.js'
 
 const router = Router()
@@ -512,20 +518,19 @@ async function loginStaff(req, res) {
   if (!password) return res.status(400).json({ message: 'Enter your password.' })
   if (!config) return res.status(503).json({ message: 'Staff login is not configured. Contact the system administrator.' })
   try {
-    const session = await passwordSession(config, mobile, password)
-    if (!session) return res.status(401).json(genericFailure)
-    const access = await authorizeStaffLogin(config, session.user.id, mobile)
+    const userId = await staffUserIdForMobile(config, mobile)
+    const credential = userId ? await getStaffPasswordCredential(config, userId) : null
+    if (!await verifyPasswordCredential(password, credential)) {
+      return res.status(401).json(genericFailure)
+    }
+    const access = await authorizeStaffLogin(config, userId, mobile)
     if (!access.authorized) {
       return res.status(access.status).json({ message: access.message })
     }
+    const session = await createStaffSession(config, userId)
     const { staff } = access
     return res.status(200).json({
-      session: {
-        access_token: session.access_token,
-        refresh_token: session.refresh_token,
-        expires_in: session.expires_in,
-        token_type: session.token_type,
-      },
+      session,
       staff: {
         user_id: staff.user_id,
         role: staff.role,
@@ -570,5 +575,20 @@ async function loginStaff(req, res) {
 }
 
 router.post('/login', staffLoginLimit, loginStaff)
+router.post('/logout', async (req, res) => {
+  const config = staffAuthConfig()
+  const token = req.get('authorization')?.match(/^Bearer\s+(.+)$/i)?.[1]
+  if (!config) return res.status(503).json({ message: 'Staff login is not configured. Contact the system administrator.' })
+  try {
+    await revokeStaffSession(config, token)
+    return res.status(204).end()
+  } catch (error) {
+    console.error('Staff logout session revocation failed:', {
+      status: Number.isInteger(error.status) ? error.status : null,
+      errorName: error.name || 'Error',
+    })
+    return res.status(503).json({ message: 'Could not revoke the staff session. Try again.' })
+  }
+})
 
 export default router

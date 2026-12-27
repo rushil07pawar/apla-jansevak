@@ -67,164 +67,6 @@ async function supabaseRequest(config, path, options = {}) {
   return fetch(`${config.url}${path}`, options)
 }
 
-function sanitizedAuthMessage(value, config, mobile, password) {
-  const mobileDigits = typeof mobile === 'string' ? mobile : ''
-  const passwordValue = typeof password === 'string' ? password : ''
-  let message = typeof value === 'string' ? value : ''
-  for (const sensitiveValue of [
-    config?.publishableKey,
-    config?.secretKey,
-    mobileDigits,
-    mobileDigits.replace(/^\+91/, ''),
-    passwordValue,
-  ]) {
-    if (typeof sensitiveValue === 'string' && sensitiveValue.length > 0) {
-      message = message.replaceAll(sensitiveValue, '[redacted]')
-    }
-  }
-  return message
-    .replace(/Bearer\s+\S+/gi, 'Bearer [redacted]')
-    .replace(/\+?91[\s().-]*[6-9](?:[\s().-]*\d){9}\b/g, '[redacted-mobile]')
-    .replace(/\b[6-9]\d{9}\b/g, '[redacted-mobile]')
-    .replace(/\beyJ[A-Za-z0-9._-]+/g, '[redacted-token]')
-    .replace(/[\r\n\t]+/g, ' ')
-    .slice(0, 240)
-}
-
-function authFailure(status, code, message, diagnostic = {}) {
-  const error = new Error(message)
-  error.status = status
-  error.code = code
-  error.diagnostic = diagnostic
-  return error
-}
-
-export async function passwordSession(config, mobile, password, { fetchImpl = fetch } = {}) {
-  let response
-  try {
-    response = await fetchImpl(`${config.url}/auth/v1/token?grant_type=password`, {
-      method: 'POST',
-      headers: { apikey: config.publishableKey, 'content-type': 'application/json' },
-      body: JSON.stringify({ phone: mobile, password }),
-      signal: AbortSignal.timeout(10000),
-    })
-  } catch (error) {
-    const cause = error?.cause
-    const causeCode = cause?.code || error?.code || null
-    const name = error?.name || 'Error'
-    const failureType = name === 'TimeoutError' || name === 'AbortError' ||
-      ['ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT'].includes(causeCode)
-      ? 'timeout'
-      : ['ENOTFOUND', 'EAI_AGAIN', 'ENODATA'].includes(causeCode)
-        ? 'dns'
-        : /certificate|tls|ssl/i.test(`${error?.message || ''} ${cause?.message || ''}`)
-          ? 'tls'
-          : 'network'
-    throw authFailure(
-      503,
-      'SUPABASE_AUTH_NETWORK_FAILURE',
-      'Could not reach Supabase Auth. Try again later.',
-      {
-        failureType,
-        exceptionName: name,
-        exceptionMessage: sanitizedAuthMessage(error?.message, config, mobile, password),
-        causeName: cause?.name || null,
-        causeCode: causeCode && /^[A-Z0-9_]+$/i.test(causeCode) ? causeCode : null,
-        requestInitiated: true,
-        httpResponseReceived: false,
-        status: null,
-        host: new URL(config.url).hostname,
-        path: '/auth/v1/token',
-      },
-    )
-  }
-
-  const responseBody = await response.text()
-  let payload = null
-  try {
-    payload = JSON.parse(responseBody)
-  } catch {
-    payload = null
-  }
-  const responseContentType = response.headers.get('content-type')
-  const responseIsJson = payload !== null && typeof payload === 'object' && !Array.isArray(payload)
-  const rawCode = responseIsJson && typeof payload.error_code === 'string'
-    ? payload.error_code
-    : responseIsJson && typeof payload.code === 'string'
-      ? payload.code
-      : responseIsJson && typeof payload.error === 'string'
-        ? payload.error
-        : ''
-  const safeCode = sanitizedAuthMessage(rawCode, config, mobile, password)
-  const errorCode = /^[a-z0-9_.-]{1,100}$/i.test(safeCode) ? safeCode : null
-  const rawMessage = responseIsJson
-    ? [payload.msg, payload.message, payload.error_description]
-    .find(value => typeof value === 'string')
-    : null
-  const errorMessage = sanitizedAuthMessage(rawMessage, config, mobile, password)
-  const diagnostic = {
-    failureType: 'http',
-    requestInitiated: true,
-    httpResponseReceived: true,
-    status: response.status,
-    responseContentType,
-    responseFormat: responseIsJson ? 'json' : 'non_json_or_invalid_json',
-    responseBodyLength: responseBody.length,
-    responseLooksLikeHtml: /^\s*(?:<!doctype\s+html|<html\b)/i.test(responseBody),
-    host: new URL(config.url).hostname,
-    path: '/auth/v1/token',
-    supabaseErrorCode: errorCode,
-    supabaseErrorMessage: errorMessage || null,
-  }
-
-  if (['phone_provider_disabled', 'unsupported_provider'].includes(errorCode?.toLowerCase())) {
-    throw authFailure(
-      503,
-      'SUPABASE_AUTH_CONFIGURATION',
-      'Phone authentication is disabled in Supabase. Enable the Phone provider for this project.',
-      diagnostic,
-    )
-  }
-
-  if (response.ok) {
-    const authSession = responseIsJson && payload.session && typeof payload.session === 'object'
-      ? payload.session
-      : payload
-    const user = authSession?.user || (responseIsJson ? payload.user : null)
-    if (typeof authSession?.access_token !== 'string' ||
-        typeof authSession?.refresh_token !== 'string' ||
-        typeof user?.id !== 'string') {
-      throw authFailure(
-        503,
-        'SUPABASE_AUTH_UNEXPECTED_RESPONSE',
-        'Supabase Auth returned an unexpected response. Try again later.',
-        diagnostic,
-      )
-    }
-    return {
-      ...authSession,
-      user,
-    }
-  }
-  if (response.status === 400 || response.status === 401) {
-    if (['invalid_api_key', 'no_api_key', 'unauthorized', 'invalid_key'].includes(errorCode?.toLowerCase())) {
-      throw authFailure(503, 'SUPABASE_AUTH_CONFIGURATION', 'Supabase Auth rejected its configured API key.', diagnostic)
-    }
-    console.warn('Supabase password authentication rejected:', diagnostic)
-    return null
-  }
-  if (response.status === 403) {
-    throw authFailure(503, 'SUPABASE_AUTH_CONFIGURATION', 'Supabase Auth rejected its configured API key or project access.', diagnostic)
-  }
-  if (response.status === 429) {
-    throw authFailure(429, 'SUPABASE_AUTH_RATE_LIMITED', 'Too many sign-in attempts. Please wait before trying again.', diagnostic)
-  }
-  if (response.status >= 500) {
-    throw authFailure(503, 'SUPABASE_AUTH_UPSTREAM_FAILURE', 'Supabase Auth is temporarily unavailable. Try again later.', diagnostic)
-  }
-  throw authFailure(503, 'SUPABASE_AUTH_UNEXPECTED_RESPONSE', 'Supabase Auth returned an unexpected response. Try again later.', diagnostic)
-}
-
 export async function activeStaff(config, userId, mobile) {
   const query = new URLSearchParams({
     select: 'user_id,department_id,role,active,approved,force_password_change,is_main_system_admin,mobile_e164,staff_id,full_name_mr,full_name_en,designation_mr,designation_en,department:departments(id,code,name,name_mr)',
@@ -242,6 +84,24 @@ export async function activeStaff(config, userId, mobile) {
   }
   const [staff] = await response.json()
   return staff || null
+}
+
+export async function staffUserIdForMobile(config, mobile) {
+  const query = new URLSearchParams({
+    select: 'user_id',
+    mobile_e164: `eq.${mobile}`,
+    limit: '1',
+  })
+  const response = await supabaseRequest(config, `/rest/v1/staff_profiles?${query}`, {
+    headers: { apikey: config.secretKey, authorization: `Bearer ${config.secretKey}` },
+  })
+  if (!response.ok) {
+    const error = new Error('Unable to look up the municipal staff login.')
+    error.status = 503
+    throw error
+  }
+  const profiles = await response.json()
+  return profiles[0]?.user_id || null
 }
 
 async function getStaffAccess(config, userId, staff) {

@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { createApp } from '../src/app.js'
+import { makePasswordCredential } from '../src/lib/customStaffAuth.js'
 
-test('staff login authenticates by normalized phone and handles account and upstream failures', async () => {
+test('custom staff login uses normalized mobile, hashed credentials, and revocable server sessions', async () => {
   const originalFetch = globalThis.fetch
   const originalError = console.error
   const originalEnv = Object.fromEntries([
@@ -13,10 +15,11 @@ test('staff login authenticates by normalized phone and handles account and upst
     'NODE_ENV',
   ].map(key => [key, process.env[key]]))
   const logEntries = []
-  let authMode = 'success'
+  const sessions = new Map()
+  const password = 'test-only-password'
+  const credential = await makePasswordCredential(password)
   let profileMode = 'staff'
-  let authRequestBody
-  let authRequestCount = 0
+  let authEndpointRequests = 0
 
   process.env.SUPABASE_URL = 'https://project-ref.supabase.co'
   process.env.SUPABASE_PUBLISHABLE_KEY = 'test-publishable-key'
@@ -26,43 +29,64 @@ test('staff login authenticates by normalized phone and handles account and upst
 
   globalThis.fetch = async (input, options = {}) => {
     const url = new URL(input)
-    if (url.pathname === '/auth/v1/token') {
-      authRequestCount += 1
-      authRequestBody = JSON.parse(options.body)
-      assert.equal(options.headers.apikey, 'test-publishable-key')
-      if (authMode === 'network_failure') {
-        throw new TypeError('fetch failed', { cause: Object.assign(new Error('connection reset'), { code: 'ECONNRESET' }) })
-      }
-      if (authMode === 'invalid_credentials') {
-        return Response.json({ code: 'invalid_credentials', msg: 'Invalid login credentials' }, { status: 400 })
-      }
-      return Response.json({
-        access_token: 'test-access-token',
-        refresh_token: 'test-refresh-token',
-        expires_in: 3600,
-        token_type: 'bearer',
-        user: { id: 'auth-user-test' },
-      })
+    if (url.pathname.startsWith('/auth/v1/')) {
+      authEndpointRequests += 1
+      throw new Error('Custom staff login must not call Supabase Auth.')
     }
 
     if (url.pathname === '/rest/v1/staff_profiles') {
       if (profileMode === 'database_failure') {
         return Response.json({ message: 'database unavailable' }, { status: 500 })
       }
-      if (profileMode === 'missing') return Response.json([])
-      return Response.json([{
+      const byMobile = url.searchParams.get('mobile_e164')
+      const isAdmin = profileMode === 'administrator'
+      const active = profileMode !== 'disabled'
+      const profile = {
         user_id: 'auth-user-test',
-        department_id: 'department-test',
-        role: 'assigned_staff',
-        active: true,
+        department_id: isAdmin ? null : 'department-test',
+        role: isAdmin ? 'administrator' : 'assigned_staff',
+        active,
         approved: true,
         force_password_change: false,
-        is_main_system_admin: false,
+        is_main_system_admin: isAdmin,
         mobile_e164: '+919876543210',
         staff_id: 'staff-test',
         department: { id: 'department-test', code: 'test', name: 'Test department', name_mr: 'Test' },
-      }])
+      }
+      if (url.searchParams.has('user_id')) return Response.json([profile])
+      if (byMobile) {
+        return byMobile === 'eq.+919876543210' && profileMode !== 'missing'
+          ? Response.json([{ user_id: 'auth-user-test' }])
+          : Response.json([])
+      }
+      return Response.json([profile])
     }
+
+    if (url.pathname === '/rest/v1/staff_login_credentials') {
+      return Response.json([{ password_salt: credential.password_salt, password_hash: credential.password_hash }])
+    }
+
+    if (url.pathname === '/rest/v1/rpc/create_staff_login_session') {
+      const body = JSON.parse(options.body)
+      const session = {
+        token_hash: body.p_token_hash,
+        user_id: body.p_user_id,
+        expires_at: body.p_expires_at,
+      }
+      sessions.set(session.token_hash, session)
+      return Response.json(null)
+    }
+    if (url.pathname === '/rest/v1/staff_login_sessions' && options.method === 'DELETE') {
+      sessions.delete(url.searchParams.get('token_hash').slice(3))
+      return new Response(null, { status: 204 })
+    }
+    if (url.pathname === '/rest/v1/staff_login_sessions') {
+      const session = sessions.get(url.searchParams.get('token_hash').slice(3))
+      return Response.json(session && Date.parse(session.expires_at) > Date.now()
+        ? [{ user_id: session.user_id }]
+        : [])
+    }
+
     if (url.pathname === '/rest/v1/staff_ward_assignments') {
       return Response.json([{
         ward_id: 'ward-test',
@@ -77,56 +101,83 @@ test('staff login authenticates by normalized phone and handles account and upst
       }])
     }
     if (url.pathname === '/rest/v1/staff_hierarchy') return Response.json([])
+    if (url.pathname === '/rest/v1/departments') return Response.json([])
     throw new Error(`Unexpected mocked Supabase path: ${url.pathname}`)
   }
 
-  const app = createApp()
-  const server = createServer(app)
+  const server = createServer(createApp())
   try {
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
     const origin = `http://127.0.0.1:${server.address().port}`
-    async function login(mobile = '9876543210') {
+    async function login(mobile = '9876543210', attemptPassword = password) {
       return originalFetch(`${origin}/api/staff-auth/login`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ mobile, password: 'test-only-password' }),
+        body: JSON.stringify({ mobile, password: attemptPassword }),
       })
     }
+
+    const unauthorized = await originalFetch(`${origin}/api/staff/dashboard`)
+    assert.equal(unauthorized.status, 401)
 
     const success = await login()
     assert.equal(success.status, 200)
     const successData = await success.json()
-    assert.equal(authRequestBody.phone, '+919876543210')
+    assert.equal(successData.session.token_type, 'bearer')
+    assert.equal(Date.parse(successData.session.expires_at) > Date.now(), true)
     assert.equal(successData.staff.user_id, 'auth-user-test')
-    assert.equal(successData.session.access_token, 'test-access-token')
+    assert.equal(successData.staff.is_main_system_admin, false)
+    const successTokenHash = createHash('sha256')
+      .update(successData.session.access_token)
+      .digest('hex')
+    const storedSession = sessions.get(successTokenHash)
+    assert.ok(storedSession)
+    assert.notEqual(storedSession.token_hash, successData.session.access_token)
 
-    authMode = 'invalid_credentials'
-    const invalidCredentials = await login()
-    assert.equal(invalidCredentials.status, 401)
-    assert.match((await invalidCredentials.json()).message, /credentials/i)
+    const invalidPassword = await login('9876543210', 'wrong-password')
+    assert.equal(invalidPassword.status, 401)
+    assert.match((await invalidPassword.json()).message, /credentials/i)
 
-    authMode = 'success'
+    const unknownMobile = await login('9123456789')
+    assert.equal(unknownMobile.status, 401)
+    assert.match((await unknownMobile.json()).message, /credentials/i)
+
+    profileMode = 'disabled'
+    const disabled = await login()
+    assert.equal(disabled.status, 403)
+    assert.match((await disabled.json()).message, /inactive/i)
+
     profileMode = 'missing'
-    const missingProfile = await login()
-    assert.equal(missingProfile.status, 403)
-    assert.match((await missingProfile.json()).message, /not registered as municipal staff/i)
+    const missingAccount = await login()
+    assert.equal(missingAccount.status, 401)
 
-    profileMode = 'database_failure'
-    const databaseFailure = await login()
-    assert.equal(databaseFailure.status, 503)
-    assert.match((await databaseFailure.json()).message, /verify municipal staff authorization/i)
+    profileMode = 'administrator'
+    const administratorLogin = await login()
+    assert.equal(administratorLogin.status, 200)
+    const administratorData = await administratorLogin.json()
+    assert.equal(administratorData.staff.role, 'administrator')
+    assert.equal(administratorData.staff.is_main_system_admin, true)
+    const administratorDashboard = await originalFetch(`${origin}/api/admin/departments`, {
+      headers: { authorization: `Bearer ${administratorData.session.access_token}` },
+    })
+    assert.equal(administratorDashboard.status, 200)
 
-    profileMode = 'staff'
-    authMode = 'network_failure'
-    const backendFailure = await login()
-    assert.equal(backendFailure.status, 503)
-    assert.match((await backendFailure.json()).message, /could not reach supabase auth/i)
+    const logout = await originalFetch(`${origin}/api/staff-auth/logout`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${successData.session.access_token}` },
+    })
+    assert.equal(logout.status, 204)
+    const revokedSessionRequest = await originalFetch(`${origin}/api/staff/dashboard`, {
+      headers: { authorization: `Bearer ${successData.session.access_token}` },
+    })
+    assert.equal(revokedSessionRequest.status, 401)
 
     const invalidMobile = await login('+919876543210')
     assert.equal(invalidMobile.status, 400)
-    assert.match((await invalidMobile.json()).message, /exactly 10 digits/i)
-    assert.equal(authRequestCount, 5)
-    assert.doesNotMatch(JSON.stringify(logEntries), /test-only-password|test-access-token|test-server-secret/)
+    assert.equal(authEndpointRequests, 0)
+    assert.doesNotMatch(JSON.stringify(logEntries), /test-only-password|wrong-password|test-server-secret/)
+
+    assert.equal(sessions.has(successTokenHash), false)
   } finally {
     await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
     globalThis.fetch = originalFetch

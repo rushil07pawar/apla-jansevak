@@ -4,9 +4,9 @@ import { ArrowRight, CheckCircle2, Construction, Droplets, Eye, EyeOff, ImagePlu
 import { CircleMarker, MapContainer, TileLayer, useMapEvents } from 'react-leaflet'
 import exifr from 'exifr'
 import 'leaflet/dist/leaflet.css'
-import { getCitizenIdentity, getMainAdministratorSetupStatus, registerCitizen, setupMainAdministrator, signInCitizen, signInMainAdministrator, signInStaff } from './lib/auth'
+import { getCitizenIdentity, getMainAdministratorSetupStatus, registerCitizen, setupMainAdministrator, signInCitizen, signInMainAdministrator, signInStaff, signOutStaff } from './lib/auth'
 import { getComplaint, getComplaintConfiguration, submitComplaint } from './lib/complaints'
-import { createAdminDepartment, createStaffAccount, createStaffDesignation, deleteAdminSystemSetting, getAdminAuditLogs, getAdminDashboard, getAdminDepartments, getAdminDesignations, getAdminDesignationsForDepartment, getAdminStaff, getAdminSystemSettings, getAdminWards, getEligibleReportingOfficers, getStaffDashboard, saveAdminSystemSetting, setAdminStaffPassword, setStaffAccountActive, setStaffDesignationActive, takeComplaintAction, updateAdminDepartment, updateStaffAccount, updateStaffDesignation } from './lib/staffManagement'
+import { createAdminDepartment, createStaffAccount, createStaffDesignation, deleteAdminSystemSetting, getAdminAuditLogs, getAdminDashboard, getAdminDepartments, getAdminDesignations, getAdminDesignationsForDepartment, getAdminStaff, getAdminSystemSettings, getAdminWards, getEligibleReportingOfficers, getStaffComplaintPhotoUrl, getStaffDashboard, saveAdminSystemSetting, setAdminStaffPassword, setStaffAccountActive, setStaffDesignationActive, takeComplaintAction, updateAdminDepartment, updateStaffAccount, updateStaffDesignation } from './lib/staffManagement'
 import { isSupabaseConfigured, requireSupabase } from './lib/supabaseClient'
 import './App.css'
 
@@ -1247,6 +1247,7 @@ function StaffDashboard({ administratorOnly = false, section = 'overview' }) {
   const [state, setState] = useState({ status: 'loading' })
   const [onlyAssigned, setOnlyAssigned] = useState(false)
   const [attempt, setAttempt] = useState(0)
+  const [logoutError, setLogoutError] = useState('')
   const navigate = useNavigate()
 
   useEffect(() => {
@@ -1283,18 +1284,25 @@ function StaffDashboard({ administratorOnly = false, section = 'overview' }) {
     }
   }
 
-  async function openComplaintPhoto(complaintId, photoPath) {
+  async function openComplaintPhoto(complaintId) {
     try {
-      const { data, error } = await requireSupabase()
-        .storage.from('complaint-photos')
-        .createSignedUrl(photoPath, 60)
-      if (error) throw error
+      const signedUrl = await getStaffComplaintPhotoUrl(complaintId)
       setState(current => ({
         ...current,
-        photoLinks: { ...current.photoLinks, [complaintId]: data.signedUrl },
+        photoLinks: { ...current.photoLinks, [complaintId]: signedUrl },
       }))
     } catch (error) {
       setState(current => ({ ...current, actionMessage: error.message || 'Unable to open this authorized complaint photo.' }))
+    }
+  }
+
+  async function signOutAndNavigate(path) {
+    setLogoutError('')
+    try {
+      await signOutStaff()
+      navigate(path, { replace: true })
+    } catch (error) {
+      setLogoutError(error.message || 'Unable to revoke the staff session.')
     }
   }
 
@@ -1326,7 +1334,7 @@ function StaffDashboard({ administratorOnly = false, section = 'overview' }) {
           <p className="notice notice-error" role="alert">{state.message}</p>
           {administratorOnly
             ? <button className="button button-secondary" type="button" onClick={() => setAttempt(value => value + 1)}>Retry</button>
-            : <button className="button button-secondary" type="button" onClick={async () => { await requireSupabase().auth.signOut(); navigate('/staff-login', { replace: true }) }}>Return to staff login</button>}
+            : <button className="button button-secondary" type="button" onClick={() => signOutAndNavigate('/staff-login')}>Return to staff login</button>}
         </section>
       </Layout>
     )
@@ -1360,6 +1368,7 @@ function StaffDashboard({ administratorOnly = false, section = 'overview' }) {
           return <p key={department.id}><strong>{department.name_mr}</strong> · {department.name}: {count}</p>
         })}{state.complaints.some(complaint => !complaint.department_id) && <p><strong>Unrouted (manual review required)</strong>: {state.complaints.filter(complaint => !complaint.department_id).length}</p>}</div>}
         {state.staff.is_main_system_admin && <button className="button button-secondary" type="button" onClick={() => navigate('/staff/management')}>Open staff, department, settings, and audit management</button>}
+        {logoutError && <p className="notice notice-error" role="alert">{logoutError}</p>}
         {state.actionMessage && <p className="notice" role="status">{state.actionMessage}</p>}
         {state.stats.overdue > 0 && <section className="sla-escalations"><h2>SLA escalations</h2>{state.complaints.filter(complaint => complaint.sla_status === 'overdue' || (complaint.sla_due_at && new Date(complaint.sla_due_at).getTime() < Date.now() && !['resolved', 'closed', 'rejected'].includes(complaint.status))).map(complaint => <p key={complaint.id}><strong>{complaint.reference_number || complaint.id}</strong> · {complaint.category} · Due {complaint.sla_due_at ? new Date(complaint.sla_due_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) + ' IST' : 'not recorded'} · {complaint.status.replaceAll('_', ' ')}</p>)}</section>}
         <div className="queue-filters"><button type="button" className={onlyAssigned ? 'button button-primary' : 'button button-secondary'} aria-pressed={onlyAssigned} onClick={() => setOnlyAssigned(value => !value)}>{onlyAssigned ? 'Showing my assigned complaints' : 'Show only complaints assigned to me'}</button></div>
@@ -1382,7 +1391,7 @@ function StaffDashboard({ administratorOnly = false, section = 'overview' }) {
                   <div className="work-photo">
                     {state.photoLinks?.[complaint.id]
                       ? <a href={state.photoLinks[complaint.id]} target="_blank" rel="noreferrer">Open private complaint photo</a>
-                      : <button className="text-button" type="button" onClick={() => openComplaintPhoto(complaint.id, complaint.photo_path)}>View authorized photo</button>}
+                      : <button className="text-button" type="button" onClick={() => openComplaintPhoto(complaint.id)}>View authorized photo</button>}
                   </div>
                 )}
                 <p className="field-hint">Assigned to: {activeAssignment?.staff?.full_name_mr || activeAssignment?.staff?.full_name_en || 'Unassigned'}</p>
@@ -1425,7 +1434,7 @@ function StaffDashboard({ administratorOnly = false, section = 'overview' }) {
             )
           }) : <p className="field-hint">{onlyAssigned ? 'No complaints are assigned to this account.' : 'No complaints are currently visible to this account’s department, ward, and permissions.'}</p>}
         </div>
-        <button className="button button-secondary" type="button" onClick={async () => { await requireSupabase().auth.signOut(); navigate(administratorOnly ? '/admin-login' : '/', { replace: true }) }}>Sign out</button>
+        <button className="button button-secondary" type="button" onClick={() => signOutAndNavigate(administratorOnly ? '/admin-login' : '/')}>Sign out</button>
       </section>
     </Layout>
   )

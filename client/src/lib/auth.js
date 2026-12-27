@@ -1,5 +1,6 @@
 import { requireSupabase } from './supabaseClient'
 import { requireApiUrl } from './apiConfig'
+import { clearStaffSession, getStaffSession, setStaffSession } from './staffSession'
 
 function withRequestContext(error, operation) {
   if (error instanceof TypeError && /fetch/i.test(error.message)) {
@@ -102,6 +103,7 @@ export async function getCitizenIdentity(authenticatedUser) {
 }
 
 export async function signInCitizen({ email, password }) {
+  clearStaffSession()
   const client = requireSupabase()
   let result
   try {
@@ -137,8 +139,7 @@ async function signInStaffWithEndpoint({ mobile, password, endpoint, administrat
     throw new Error('Unable to sign in with those credentials.')
   }
 
-  const { error } = await requireSupabase().auth.setSession(data.session)
-  if (error) throw new Error('Unable to establish your secure session.')
+  setStaffSession(data.session)
   return data
 }
 
@@ -148,6 +149,31 @@ export function signInStaff({ mobile, password }) {
     password,
     endpoint: '/api/staff-auth/login',
   })
+}
+
+export async function signOutStaff() {
+  const session = getStaffSession()
+  if (!session) {
+    clearStaffSession()
+    return
+  }
+  try {
+    const response = await fetch(`${requireApiUrl()}/api/staff-auth/logout`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${session.access_token}` },
+    })
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}))
+      throw new Error(data.message || 'The server could not revoke the staff session.')
+    }
+  } catch (error) {
+    if (error instanceof TypeError) {
+      throw new Error('Could not reach the staff login service to revoke the session.')
+    }
+    throw error
+  } finally {
+    clearStaffSession()
+  }
 }
 
 async function verifyMainAdministratorSession(accessToken) {
@@ -172,6 +198,7 @@ async function verifyMainAdministratorSession(accessToken) {
 }
 
 export async function signInMainAdministrator({ email, password }) {
+  clearStaffSession()
   let result
   try {
     result = await requireSupabase().auth.signInWithPassword({ email, password })

@@ -2,6 +2,7 @@ import { Router } from 'express'
 import {
   authorizeStaffSession,
   getStaffDashboard,
+  getStaffComplaintPhotoUrl,
   manageComplaint,
 } from '../lib/staffManagement.js'
 
@@ -24,6 +25,15 @@ function handleStaff(handler) {
 
 router.get('/dashboard', handleStaff(async ({ context }) => {
   return getStaffDashboard(context.config, context.userId, context.staff)
+}))
+
+router.get('/complaints/:complaintId/photo', handleStaff(async ({ req, context }) => {
+  return getStaffComplaintPhotoUrl(
+    context.config,
+    context.userId,
+    context.staff,
+    req.params.complaintId,
+  )
 }))
 
 router.post('/complaints/:complaintId/actions', handleStaff(async ({ req, context }) => {

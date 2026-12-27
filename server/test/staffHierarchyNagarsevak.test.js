@@ -251,6 +251,10 @@ test('staff profile rank is saved independently of designation hierarchy and is 
     }
     if (url.pathname === '/auth/v1/admin/users') {
       assert.equal(options.method, 'POST')
+      const body = JSON.parse(options.body)
+      assert.equal(body.phone, '+919876543210')
+      assert.equal(body.phone_confirm, false)
+      assert.notEqual(body.password, 'Abcd1234')
       return Response.json({ id: seniorUserId })
     }
     if (url.pathname === '/rest/v1/rpc/manage_staff_directory_hierarchical') {
@@ -270,7 +274,14 @@ test('staff profile rank is saved independently of designation hierarchy and is 
         active: true,
       })
     }
-    if (url.pathname === '/rest/v1/rpc/set_staff_password_ready') return Response.json({})
+    if (url.pathname === '/rest/v1/rpc/set_staff_custom_password') {
+      const body = JSON.parse(options.body)
+      assert.equal(body.p_staff_user_id, seniorUserId)
+      assert.equal(body.p_password_salt.length, 32)
+      assert.equal(body.p_password_hash.length, 128)
+      assert.equal(JSON.stringify(body).includes('Abcd1234'), false)
+      return Response.json({})
+    }
     if (url.pathname === '/rest/v1/staff_profiles') {
       if (url.searchParams.get('role') === 'eq.nagarsevak') {
         return Response.json([{
@@ -366,7 +377,7 @@ test('staff creation saves the selected reporting officer profile ID with the st
         role: 'assigned_staff',
       })
     }
-    if (url.pathname === '/rest/v1/rpc/set_staff_password_ready') return Response.json({})
+    if (url.pathname === '/rest/v1/rpc/set_staff_custom_password') return Response.json({})
     throw new Error(`Unexpected mocked Supabase path: ${url.pathname}`)
   }
   try {
@@ -462,7 +473,7 @@ test('Nagarsevak creation stores its actual Main System Administrator as reporti
         designation_id: null,
       })
     }
-    if (url.pathname === '/rest/v1/rpc/set_staff_password_ready') return Response.json({})
+    if (url.pathname === '/rest/v1/rpc/set_staff_custom_password') return Response.json({})
     throw new Error(`Unexpected mocked Supabase path: ${url.pathname}`)
   }
   try {
