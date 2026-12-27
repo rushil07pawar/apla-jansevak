@@ -6,7 +6,7 @@ import exifr from 'exifr'
 import 'leaflet/dist/leaflet.css'
 import { getCitizenIdentity, getMainAdministratorSetupStatus, registerCitizen, setupMainAdministrator, signInCitizen, signInMainAdministrator, signInStaff, signOutStaff } from './lib/auth'
 import { getComplaint, getComplaintConfiguration, submitComplaint } from './lib/complaints'
-import { createAdminDepartment, createStaffAccount, createStaffDesignation, deleteAdminSystemSetting, getAdminAuditLogs, getAdminDashboard, getAdminDepartments, getAdminDesignations, getAdminDesignationsForDepartment, getAdminStaff, getAdminSystemSettings, getAdminWards, getEligibleReportingOfficers, getStaffComplaintPhotoUrl, getStaffDashboard, saveAdminSystemSetting, setAdminStaffPassword, setStaffAccountActive, setStaffDesignationActive, takeComplaintAction, updateAdminDepartment, updateStaffAccount, updateStaffDesignation } from './lib/staffManagement'
+import { createAdminDepartment, createComplaintCatalogRecord, createStaffAccount, createStaffDesignation, deleteAdminSystemSetting, getAdminAuditLogs, getAdminComplaintCatalog, getAdminDashboard, getAdminDepartments, getAdminDesignations, getAdminDesignationsForDepartment, getAdminStaff, getAdminSystemSettings, getAdminWards, getEligibleReportingOfficers, getStaffComplaintPhotoUrl, getStaffDashboard, saveAdminSystemSetting, setAdminStaffPassword, setStaffAccountActive, setStaffDesignationActive, takeComplaintAction, updateAdminDepartment, updateComplaintCatalogRecord, updateStaffAccount, updateStaffDesignation } from './lib/staffManagement'
 import { isSupabaseConfigured, requireSupabase } from './lib/supabaseClient'
 import { isValidStaffMobile, staffMobileDigitsFromInput } from './lib/staffMobile'
 import './App.css'
@@ -694,6 +694,7 @@ function AdminNavigation() {
     <nav className="admin-console-nav" aria-label="Administrator sections">
       <NavLink to="/admin-dashboard" end>Overview</NavLink>
       <NavLink to="/admin-dashboard/complaints">All Complaints</NavLink>
+      <NavLink to="/admin-dashboard/complaint-categories">Complaint Category Management</NavLink>
       <NavLink to="/admin-dashboard/staff">Staff Management</NavLink>
       <NavLink to="/admin-dashboard/departments">Department Management</NavLink>
       <NavLink to="/admin-dashboard/wards">Ward Management</NavLink>
@@ -886,6 +887,7 @@ function ComplaintForm() {
   }
 
   const subcategories = configuration.subcategories.filter(row => row.category_id === categoryId)
+  const selectedCategory = configuration.categories.find(row => row.id === categoryId)
   const center = coordinates?.latitude && coordinates?.longitude ? [coordinates.latitude, coordinates.longitude] : [19.2967, 73.0631]
 
   return (
@@ -894,7 +896,7 @@ function ComplaintForm() {
         <div className="page-heading"><p className="eyebrow">Citizen services · Ward No. 06</p><h1>Report a civic problem</h1><p>Upload photographs, confirm the location, and describe the issue.</p></div>
         <form className="form-card complaint-form" onSubmit={handleSubmit} noValidate>
           <label className="field"><span>Complaint title</span><input value={title} onChange={event => setTitle(event.target.value)} maxLength={160} required />{errors.title && <small className="field-error">{errors.title}</small>}</label>
-          <label className="field"><span>Complaint category</span><select value={categoryId} onChange={event => { setCategoryId(event.target.value); setSubcategoryId('') }} required><option value="">Select a category</option>{configuration.categories.map(option => <option value={option.id} key={option.id}>{option.name}</option>)}</select>{errors.category && <small className="field-error">{errors.category}</small>}</label>
+          <label className="field"><span>Complaint category</span><select value={categoryId} onChange={event => { setCategoryId(event.target.value); setSubcategoryId('') }} required><option value="">Select a category</option>{configuration.categories.map(option => <option value={option.id} key={option.id}>{option.name}</option>)}</select>{selectedCategory && <small className="field-hint">Responsible department: {selectedCategory.department?.name_mr || selectedCategory.department?.name || 'Department unavailable'}</small>}{errors.category && <small className="field-error">{errors.category}</small>}</label>
           <label className="field"><span>Complaint subcategory</span><select value={subcategoryId} onChange={event => setSubcategoryId(event.target.value)} required disabled={!categoryId}><option value="">Select a subcategory</option>{subcategories.map(option => <option value={option.id} key={option.id}>{option.name}</option>)}</select>{errors.subcategory && <small className="field-error">{errors.subcategory}</small>}</label>
           <label className="field"><span>Detailed description</span><textarea value={description} onChange={event => setDescription(event.target.value)} rows={6} maxLength={5000} required /><small className="field-hint">10–5000 characters · {description.length}/5000</small>{errors.description && <small className="field-error">{errors.description}</small>}</label>
           <div className="field"><span id="photo-label">Photographs <b className="required-mark">Required</b></span><label className="upload-control" htmlFor="complaint-photos"><ImagePlus size={22} /><span>{photos.length ? `${photos.length} photo(s) selected` : 'Choose 1–5 photos (JPEG, PNG, WebP · 5 MB each)'}</span><input id="complaint-photos" type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={handlePhotoChange} /></label>{photoPreviews.length > 0 && <div className="photo-preview-grid">{photoPreviews.map((preview, index) => <img className="photo-preview" src={preview} alt={`Complaint photograph ${index + 1}`} key={preview} />)}</div>}<small className="field-hint">Photo GPS status: {exifStatus.replace('_', ' ')}</small>{errors.photos && <small className="field-error">{errors.photos}</small>}</div>
@@ -2052,7 +2054,7 @@ function StaffManagement({ initialTab = null, initialHash = '' }) {
     <Layout>
       <section className="management-page">
         <header className="management-heading" id="staff-management"><div><p className="eyebrow">Restricted administrator access</p><h1>{initialHash === 'department-management' ? 'Department and Designation Management' : initialHash === 'ward-management' ? 'Ward Management' : initialHash === 'user-management' ? 'Citizen and User Management' : initialTab === 'audit' ? 'System Audit Logs' : initialTab === 'settings' ? 'System Configuration' : 'Staff Account and Hierarchy Management'}</h1><p>Only the Main System Administrator can manage accounts, reporting relationships, wards, and permissions.</p></div><button className="button button-secondary" type="button" onClick={() => navigateManagement('/admin-dashboard')}>Administrator dashboard</button></header>
-        <div className="management-tabs" aria-label="Staff management sections"><button type="button" aria-pressed={tab === 'directory'} onClick={() => navigateManagement('/admin-dashboard/staff#staff-management')}>Departments and staff</button><button type="button" aria-pressed={tab === 'settings'} onClick={() => navigateManagement('/admin-dashboard/settings#system-settings')}>System settings</button><button type="button" aria-pressed={tab === 'audit'} onClick={() => navigateManagement('/admin-dashboard/audit-logs#audit-logs')}>Audit log</button></div>
+        <div className="management-tabs" aria-label="Staff management sections"><button type="button" onClick={() => navigateManagement('/admin-dashboard/complaint-categories#complaint-category-management')}>Complaint categories</button><button type="button" aria-pressed={tab === 'directory'} onClick={() => navigateManagement('/admin-dashboard/staff#staff-management')}>Departments and staff</button><button type="button" aria-pressed={tab === 'settings'} onClick={() => navigateManagement('/admin-dashboard/settings#system-settings')}>System settings</button><button type="button" aria-pressed={tab === 'audit'} onClick={() => navigateManagement('/admin-dashboard/audit-logs#audit-logs')}>Audit log</button></div>
         {message && <p className="notice" role="status">{message}</p>}
         {tab === 'directory' ? <>
           <section className="form-card staff-editor" id="department-management">
@@ -2151,6 +2153,172 @@ function StaffManagement({ initialTab = null, initialHash = '' }) {
   )
 }
 
+function ComplaintCategoryManagement() {
+  const [catalog, setCatalog] = useState({ departments: [], categories: [], subcategories: [] })
+  const [categoryForm, setCategoryForm] = useState({ id: '', department_id: '', name: '', name_mr: '' })
+  const [subcategoryForm, setSubcategoryForm] = useState({ id: '', category_id: '', name: '', name_mr: '' })
+  const [loading, setLoading] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+  const [error, setError] = useState('')
+
+  const fetchCatalog = useCallback(async () => {
+    const data = await getAdminComplaintCatalog()
+    if (!Array.isArray(data.departments) || !Array.isArray(data.categories) || !Array.isArray(data.subcategories)) {
+      throw new Error('The administrator API returned an invalid complaint catalog.')
+    }
+    return data
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    async function loadCatalog() {
+      try {
+        const data = await fetchCatalog()
+        if (active) setCatalog(data)
+      } catch (loadError) {
+        if (active) setError(loadError.message || 'Unable to load complaint categories.')
+      } finally {
+        if (active) setLoading(false)
+      }
+    }
+    loadCatalog()
+    return () => { active = false }
+  }, [fetchCatalog])
+
+  async function refreshCatalog() {
+    setCatalog(await fetchCatalog())
+  }
+
+  async function saveCategory(event) {
+    event.preventDefault()
+    setBusy(true)
+    setError('')
+    setMessage('')
+    try {
+      const values = {
+        entity: 'category',
+        action: categoryForm.id ? 'update' : 'create',
+        department_id: categoryForm.department_id,
+        name: categoryForm.name,
+        name_mr: categoryForm.name_mr,
+      }
+      if (categoryForm.id) {
+        await updateComplaintCatalogRecord('category', categoryForm.id, values)
+      } else {
+        await createComplaintCatalogRecord(values)
+      }
+      setMessage(categoryForm.id ? 'Category updated.' : 'Category added.')
+      setCategoryForm({ id: '', department_id: '', name: '', name_mr: '' })
+      await refreshCatalog()
+    } catch (saveError) {
+      setError(saveError.message || 'Unable to save the category.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function saveSubcategory(event) {
+    event.preventDefault()
+    setBusy(true)
+    setError('')
+    setMessage('')
+    try {
+      const values = {
+        entity: 'subcategory',
+        action: subcategoryForm.id ? 'update' : 'create',
+        category_id: subcategoryForm.category_id,
+        name: subcategoryForm.name,
+        name_mr: subcategoryForm.name_mr,
+      }
+      if (subcategoryForm.id) {
+        await updateComplaintCatalogRecord('subcategory', subcategoryForm.id, values)
+      } else {
+        await createComplaintCatalogRecord(values)
+      }
+      setMessage(subcategoryForm.id ? 'Subcategory updated.' : 'Subcategory added.')
+      setSubcategoryForm({ id: '', category_id: '', name: '', name_mr: '' })
+      await refreshCatalog()
+    } catch (saveError) {
+      setError(saveError.message || 'Unable to save the subcategory.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function changeActive(entity, row) {
+    setBusy(true)
+    setError('')
+    setMessage('')
+    try {
+      await updateComplaintCatalogRecord(entity, row.id, {
+        entity,
+        action: 'set_active',
+        is_active: !row.is_active,
+      })
+      setMessage(`${entity === 'category' ? 'Category' : 'Subcategory'} ${row.is_active ? 'deactivated' : 'activated'}.`)
+      await refreshCatalog()
+    } catch (saveError) {
+      setError(saveError.message || 'Unable to update the complaint catalog.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const subcategoriesByCategory = new Map()
+  for (const subcategory of catalog.subcategories) {
+    const rows = subcategoriesByCategory.get(subcategory.category_id) || []
+    rows.push(subcategory)
+    subcategoriesByCategory.set(subcategory.category_id, rows)
+  }
+
+  return (
+    <section className="management-page">
+      <header className="management-heading" id="complaint-category-management">
+        <div><p className="eyebrow">Restricted administrator access</p><h1>Complaint Category Management</h1><p>Categories route complaints to the department configured here. Categories and subcategories already used by complaints can be deactivated, not deleted.</p></div>
+        <Link className="button button-secondary" to="/admin-dashboard">Administrator dashboard</Link>
+      </header>
+      {message && <p className="notice" role="status">{message}</p>}
+      {error && <p className="notice notice-error" role="alert">{error}</p>}
+      <div className="management-form-grid">
+        <form className="form-card staff-editor" onSubmit={saveCategory}>
+          <h2>{categoryForm.id ? 'Edit category' : 'Add category'}</h2>
+          <label className="field"><span>Responsible department</span><select value={categoryForm.department_id} onChange={event => setCategoryForm(current => ({ ...current, department_id: event.target.value }))} disabled={Boolean(categoryForm.id)} required><option value="">Select department</option>{catalog.departments.map(department => <option key={department.id} value={department.id}>{department.name_mr ? `${department.name_mr} · ${department.name}` : department.name}</option>)}</select>{categoryForm.id && <small className="field-hint">The department assignment is fixed after category creation.</small>}</label>
+          <label className="field"><span>Category name (English)</span><input value={categoryForm.name} onChange={event => setCategoryForm(current => ({ ...current, name: event.target.value }))} minLength={2} maxLength={120} required /></label>
+          <label className="field"><span>Category name (Marathi, optional)</span><input value={categoryForm.name_mr} onChange={event => setCategoryForm(current => ({ ...current, name_mr: event.target.value }))} maxLength={180} /></label>
+          <div className="editor-actions"><button className="button button-primary" type="submit" disabled={busy || !catalog.departments.length || !categoryForm.department_id || categoryForm.name.trim().length < 2}>{busy ? 'Saving…' : categoryForm.id ? 'Save category' : 'Add category'}</button>{categoryForm.id && <button className="button button-secondary" type="button" onClick={() => setCategoryForm({ id: '', department_id: '', name: '', name_mr: '' })}>Cancel</button>}</div>
+        </form>
+        <form className="form-card staff-editor" onSubmit={saveSubcategory}>
+          <h2>{subcategoryForm.id ? 'Edit subcategory' : 'Add subcategory'}</h2>
+          <label className="field"><span>Parent category</span><select value={subcategoryForm.category_id} onChange={event => setSubcategoryForm(current => ({ ...current, category_id: event.target.value }))} disabled={Boolean(subcategoryForm.id)} required><option value="">Select category</option>{catalog.categories.filter(category => category.is_active).map(category => <option key={category.id} value={category.id}>{category.name}</option>)}</select>{subcategoryForm.id && <small className="field-hint">The parent category is fixed after creation.</small>}</label>
+          <label className="field"><span>Subcategory name (English)</span><input value={subcategoryForm.name} onChange={event => setSubcategoryForm(current => ({ ...current, name: event.target.value }))} minLength={2} maxLength={160} required /></label>
+          <label className="field"><span>Subcategory name (Marathi, optional)</span><input value={subcategoryForm.name_mr} onChange={event => setSubcategoryForm(current => ({ ...current, name_mr: event.target.value }))} maxLength={180} /></label>
+          <div className="editor-actions"><button className="button button-primary" type="submit" disabled={busy || !subcategoryForm.category_id || subcategoryForm.name.trim().length < 2}>{busy ? 'Saving…' : subcategoryForm.id ? 'Save subcategory' : 'Add subcategory'}</button>{subcategoryForm.id && <button className="button button-secondary" type="button" onClick={() => setSubcategoryForm({ id: '', category_id: '', name: '', name_mr: '' })}>Cancel</button>}</div>
+        </form>
+      </div>
+      <section className="department-directory">
+        <h2>Configured categories</h2>
+        {loading ? <p className="field-hint">Loading complaint categories…</p> : catalog.categories.length ? catalog.categories.map(category => {
+          const department = catalog.departments.find(row => row.id === category.department_id)
+          const subcategories = subcategoriesByCategory.get(category.id) || []
+          return <section className="department-card" key={category.id}>
+            <article className="directory-person">
+              <div><strong>{category.name_mr ? `${category.name_mr} · ${category.name}` : category.name}</strong><small>Responsible department: {department?.name_mr || department?.name || 'Department unavailable'}</small></div>
+              <span className={category.is_active ? 'staff-status status-active' : 'staff-status'}>{category.is_active ? 'Active' : 'Inactive'}</span>
+              <div className="directory-actions"><button type="button" className="text-button" disabled={busy} onClick={() => setCategoryForm({ id: category.id, department_id: category.department_id, name: category.name, name_mr: category.name_mr || '' })}>Edit</button><button type="button" className="text-button" disabled={busy} onClick={() => changeActive('category', category)}>{category.is_active ? 'Deactivate' : 'Activate'}</button></div>
+            </article>
+            <div className="designation-list">{subcategories.map(subcategory => <article className="directory-person" key={subcategory.id}>
+              <div><strong>{subcategory.name_mr ? `${subcategory.name_mr} · ${subcategory.name}` : subcategory.name}</strong></div>
+              <span className={subcategory.is_active ? 'staff-status status-active' : 'staff-status'}>{subcategory.is_active ? 'Active' : 'Inactive'}</span>
+              <div className="directory-actions"><button type="button" className="text-button" disabled={busy} onClick={() => setSubcategoryForm({ id: subcategory.id, category_id: category.id, name: subcategory.name, name_mr: subcategory.name_mr || '' })}>Edit</button><button type="button" className="text-button" disabled={busy} onClick={() => changeActive('subcategory', subcategory)}>{subcategory.is_active ? 'Deactivate' : 'Activate'}</button></div>
+            </article>)}</div>
+          </section>
+        }) : <p className="field-hint">No complaint categories are configured.</p>}
+      </section>
+    </section>
+  )
+}
+
 function AppRoutes() {
   return (
     <Routes>
@@ -2166,6 +2334,7 @@ function AppRoutes() {
         <Route index element={<StaffDashboard administratorOnly section="overview" />} />
         <Route path="complaints" element={<StaffDashboard administratorOnly section="complaints" />} />
         <Route path="reports" element={<StaffDashboard administratorOnly section="reports" />} />
+        <Route path="complaint-categories" element={<ComplaintCategoryManagement />} />
         <Route path="staff" element={<StaffManagement initialTab="directory" initialHash="staff-management" />} />
         <Route path="departments" element={<StaffManagement initialTab="directory" initialHash="department-management" />} />
         <Route path="wards" element={<StaffManagement initialTab="directory" initialHash="ward-management" />} />

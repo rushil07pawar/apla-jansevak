@@ -93,6 +93,24 @@ export async function getAdminDepartments() {
   return request('/api/admin/departments')
 }
 
+export async function getAdminComplaintCatalog() {
+  return request('/api/admin/complaint-catalog')
+}
+
+export async function createComplaintCatalogRecord(record) {
+  return request('/api/admin/complaint-catalog', {
+    method: 'POST',
+    body: JSON.stringify(record),
+  })
+}
+
+export async function updateComplaintCatalogRecord(entity, id, record) {
+  return request(`/api/admin/complaint-catalog/${encodeURIComponent(entity)}/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(record),
+  })
+}
+
 export async function createAdminDepartment(department) {
   return request('/api/admin/departments', {
     method: 'POST',

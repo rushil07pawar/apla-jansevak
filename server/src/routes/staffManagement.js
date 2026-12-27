@@ -16,6 +16,10 @@ import {
   setStaffActive,
   updateStaffAccount,
 } from '../lib/staffManagement.js'
+import {
+  getAdminComplaintCatalog,
+  manageComplaintCatalog,
+} from '../lib/complaintManagement.js'
 
 const router = Router()
 const rateLimits = new Map()
@@ -79,9 +83,24 @@ router.get('/reporting-officers/:departmentId', handleAdmin(async ({ config, req
   listEligibleReportingOfficers(config, req.params.departmentId, req.query.hierarchy_level, req.query.staff_user_id),
 ))
 router.get('/system-settings', handleAdmin(async ({ config }) => listSystemSettings(config)))
+router.get('/complaint-catalog', handleAdmin(async ({ config }) => getAdminComplaintCatalog(config)))
 router.get('/dashboard', handleAdmin(async ({ config, userId, staff }) =>
   getStaffDashboard(config, userId, staff),
 ))
+
+router.post('/complaint-catalog', handleAdmin(async ({ req, config, userId }) => {
+  const record = await manageComplaintCatalog(config, userId, { ...req.body, action: 'create' })
+  return { record }
+}, { action: 'complaint-catalog', max: 60 }))
+
+router.patch('/complaint-catalog/:entity/:id', handleAdmin(async ({ req, config, userId }) => {
+  const record = await manageComplaintCatalog(config, userId, {
+    ...req.body,
+    entity: req.params.entity,
+    id: req.params.id,
+  })
+  return { record }
+}, { action: 'complaint-catalog', max: 60 }))
 
 router.post('/departments', handleAdmin(async ({ req, res, config, userId }) => {
   const department = await manageDepartment(config, userId, 'create', req.body)

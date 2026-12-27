@@ -29,8 +29,10 @@ async function serviceRequest(config, path, options = {}) {
   let data
   try { data = text ? JSON.parse(text) : null } catch { data = null }
   if (!response.ok) {
-    throw apiError(response.status === 401 || response.status === 403 ? 403 : 502,
+    const error = apiError(response.status === 401 || response.status === 403 ? 403 : 502,
       data?.message || data?.msg || 'Supabase complaint operation failed.')
+    error.supabaseCode = data?.code
+    throw error
   }
   return data
 }
@@ -50,9 +52,18 @@ export async function authenticateCitizen(req) {
 }
 
 export async function listComplaintConfiguration(config) {
-  const [categories, subcategories, wards] = await Promise.all([
-    serviceRequest(config, '/rest/v1/complaint_categories?select=id,code,name,name_mr&is_active=eq.true&order=name.asc'),
-    serviceRequest(config, '/rest/v1/complaint_subcategories?select=id,category_id,code,name,name_mr&is_active=eq.true&order=name.asc'),
+  const categories = await serviceRequest(config,
+    '/rest/v1/complaint_categories?select=id,department_id,code,name,name_mr,department:departments(id,name,name_mr)&is_active=eq.true&order=name.asc')
+  const categoryIds = categories.map(category => category.id)
+  const [subcategories, wards] = await Promise.all([
+    categoryIds.length
+      ? serviceRequest(config, `/rest/v1/complaint_subcategories?${new URLSearchParams({
+        select: 'id,category_id,code,name,name_mr',
+        is_active: 'eq.true',
+        category_id: `in.(${categoryIds.join(',')})`,
+        order: 'name.asc',
+      })}`)
+      : [],
     serviceRequest(config, '/rest/v1/wards?select=id,ward_number,ward_name,is_active&is_active=eq.true&order=ward_number.asc'),
   ])
   return { categories, subcategories, wards }
@@ -60,6 +71,59 @@ export async function listComplaintConfiguration(config) {
 
 export async function getComplaintConfiguration() {
   return listComplaintConfiguration(configOrThrow())
+}
+
+export async function getAdminComplaintCatalog(config) {
+  const [departments, categories, subcategories] = await Promise.all([
+    serviceRequest(config, '/rest/v1/departments?select=id,code,name,name_mr&order=name.asc'),
+    serviceRequest(config, '/rest/v1/complaint_categories?select=id,department_id,code,name,name_mr,is_active,department:departments(id,name,name_mr)&order=name.asc'),
+    serviceRequest(config, '/rest/v1/complaint_subcategories?select=id,category_id,code,name,name_mr,is_active&order=name.asc'),
+  ])
+  return { departments, categories, subcategories }
+}
+
+export async function manageComplaintCatalog(config, actorId, input) {
+  const entity = input?.entity
+  const action = input?.action
+  if (!['category', 'subcategory'].includes(entity) ||
+      !['create', 'update', 'set_active'].includes(action) ||
+      (action !== 'create' && !UUID_PATTERN.test(input?.id || '')) ||
+      (action === 'set_active' && typeof input?.is_active !== 'boolean') ||
+      (action !== 'set_active' &&
+        (typeof input?.name !== 'string' || input.name.trim().length < 2 ||
+          input.name.trim().length > (entity === 'category' ? 120 : 160) ||
+          (input.name_mr != null &&
+            (typeof input.name_mr !== 'string' || input.name_mr.trim().length > 180)))) ||
+      (entity === 'category' && action !== 'set_active' && !UUID_PATTERN.test(input?.department_id || '')) ||
+      (entity === 'subcategory' && action !== 'set_active' && !UUID_PATTERN.test(input?.category_id || ''))) {
+    throw apiError(400, 'Provide a valid category or subcategory operation and its required fields.')
+  }
+
+  try {
+    const result = await serviceRequest(config, '/rest/v1/rpc/manage_complaint_catalog', {
+      method: 'POST',
+      body: JSON.stringify({
+        p_actor: actorId,
+        p_entity: entity,
+        p_action: action,
+        p_id: input.id || null,
+        p_department_id: input.department_id || null,
+        p_category_id: input.category_id || null,
+        p_name: input.name?.trim() || null,
+        p_name_mr: input.name_mr?.trim() || null,
+        p_is_active: input.is_active ?? null,
+      }),
+    })
+    return Array.isArray(result) ? result[0] : result
+  } catch (error) {
+    if (error.supabaseCode === '23505') {
+      throw apiError(409, 'A category or subcategory with that name already exists.')
+    }
+    if (error.supabaseCode === '23503') {
+      throw apiError(400, 'Select an existing department or parent category.')
+    }
+    throw error
+  }
 }
 
 export async function extractExifLocation(files) {
@@ -111,6 +175,21 @@ export async function submitComplaint(req, files) {
   const subcategoryId = req.body.subcategory_id
   if (!UUID_PATTERN.test(categoryId) || !UUID_PATTERN.test(subcategoryId) || !UUID_PATTERN.test(req.body.ward_id)) {
     throw apiError(400, 'Valid category, subcategory, and ward are required.')
+  }
+  const [category] = await serviceRequest(config, `/rest/v1/complaint_categories?${new URLSearchParams({
+    select: 'id,department_id',
+    id: `eq.${categoryId}`,
+    is_active: 'eq.true',
+    limit: '1',
+  })}`)
+  const [subcategory] = await serviceRequest(config, `/rest/v1/complaint_subcategories?${new URLSearchParams({
+    select: 'id,category_id',
+    id: `eq.${subcategoryId}`,
+    is_active: 'eq.true',
+    limit: '1',
+  })}`)
+  if (!category || !subcategory || subcategory.category_id !== category.id || !category.department_id) {
+    throw apiError(400, 'Select an active subcategory belonging to the selected category.')
   }
   const title = String(req.body.title || '').trim()
   const description = String(req.body.description || '').trim()
