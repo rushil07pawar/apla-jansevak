@@ -12,7 +12,11 @@ const password = 'test-only-password'
 
 test('uses Supabase phone/password grant with the publishable apikey', async () => {
   let captured
-  const expectedSession = { access_token: 'test-token', user: { id: 'auth-user-test' } }
+  const expectedSession = {
+    access_token: 'test-token',
+    refresh_token: 'test-refresh-token',
+    user: { id: 'auth-user-test' },
+  }
   const session = await passwordSession(config, mobile, password, {
     fetchImpl: async (url, options) => {
       captured = { url, options }
@@ -45,6 +49,7 @@ test('reports rate limiting and config rejection with safe upstream diagnostics'
   for (const [status, payload, expectedCode] of [
     [429, { code: 'over_request_rate_limit', msg: 'Too many requests' }, 'SUPABASE_AUTH_RATE_LIMITED'],
     [401, { code: 'invalid_api_key', msg: `Rejected ${config.publishableKey} for ${mobile}` }, 'SUPABASE_AUTH_CONFIGURATION'],
+    [400, { error_code: 'phone_provider_disabled', msg: 'Phone provider disabled' }, 'SUPABASE_AUTH_CONFIGURATION'],
     [403, { code: 'not_allowed', msg: 'Project access denied' }, 'SUPABASE_AUTH_CONFIGURATION'],
     [502, { code: 'gateway_error', msg: 'Upstream unavailable' }, 'SUPABASE_AUTH_UPSTREAM_FAILURE'],
   ]) {
@@ -63,6 +68,20 @@ test('reports rate limiting and config rejection with safe upstream diagnostics'
       },
     )
   }
+
+  await assert.rejects(
+    passwordSession(config, mobile, password, {
+      fetchImpl: async () => Response.json({
+        error_code: 'phone_provider_disabled',
+        msg: 'Phone provider disabled',
+      }, { status: 400 }),
+    }),
+    error => {
+      assert.equal(error.code, 'SUPABASE_AUTH_CONFIGURATION')
+      assert.match(error.message, /Phone authentication is disabled/i)
+      return true
+    },
+  )
 })
 
 test('reports unexpected Supabase responses without returning raw provider details', async () => {
@@ -89,6 +108,23 @@ test('reports unexpected Supabase responses without returning raw provider detai
     error => {
       assert.equal(error.code, 'SUPABASE_AUTH_UNEXPECTED_RESPONSE')
       assert.equal(error.diagnostic.status, 200)
+      return true
+    },
+  )
+
+  await assert.rejects(
+    passwordSession(config, mobile, password, {
+      fetchImpl: async () => new Response('<html>proxy error</html>', {
+        status: 200,
+        headers: { 'content-type': 'text/html' },
+      }),
+    }),
+    error => {
+      assert.equal(error.code, 'SUPABASE_AUTH_UNEXPECTED_RESPONSE')
+      assert.equal(error.diagnostic.responseFormat, 'non_json_or_invalid_json')
+      assert.equal(error.diagnostic.responseLooksLikeHtml, true)
+      assert.equal(error.diagnostic.responseContentType, 'text/html')
+      assert.doesNotMatch(JSON.stringify(error.diagnostic), /proxy error|test-only-password|9876543210/)
       return true
     },
   )

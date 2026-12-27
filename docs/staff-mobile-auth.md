@@ -4,7 +4,7 @@ Staff enter exactly 10 digits (without `+91`) and a password. The server normali
 
 ## Required Supabase and server configuration
 
-1. Enable Supabase Phone Auth for password-based sign-in. Staff accounts are created through the Admin API with the phone marked confirmed; no OTP is sent.
+1. Enable the Supabase Phone provider for password-based sign-in. Staff accounts created through the Admin API with the phone marked confirmed still cannot sign in while this provider is disabled; no OTP is sent as part of this flow.
 2. Configure Auth password rules and rate limits. Consider MFA for administrators. Phone numbers can be mistyped or recycled, so verify staff identity and number through municipal procedures before creating the account.
 3. Store `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, and `SUPABASE_SECRET_KEY` only in backend deployment secrets. A legacy service-role key may be accepted server-side, but must never appear in browser code or any `VITE_` variable.
 4. Apply the foundation migration, then the [staff management migration](../database/migrations/20261106_003_staff_management.sql), [admin-managed staff passwords](../database/migrations/20261106_004_admin_managed_staff_passwords.sql), and [staff designations and roles](../database/migrations/20261106_005_staff_designations_and_roles.sql). Do not apply `20261105_002_staff_mobile_auth_PREPARE_ONLY.sql`.

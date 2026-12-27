@@ -139,32 +139,61 @@ export async function passwordSession(config, mobile, password, { fetchImpl = fe
     )
   }
 
-  const payload = await response.json().catch(() => ({}))
-  const rawCode = typeof payload.error_code === 'string'
+  const responseBody = await response.text()
+  let payload = null
+  try {
+    payload = JSON.parse(responseBody)
+  } catch {
+    payload = null
+  }
+  const responseContentType = response.headers.get('content-type')
+  const responseIsJson = payload !== null && typeof payload === 'object' && !Array.isArray(payload)
+  const rawCode = responseIsJson && typeof payload.error_code === 'string'
     ? payload.error_code
-    : typeof payload.code === 'string'
+    : responseIsJson && typeof payload.code === 'string'
       ? payload.code
-      : typeof payload.error === 'string'
+      : responseIsJson && typeof payload.error === 'string'
         ? payload.error
         : ''
   const safeCode = sanitizedAuthMessage(rawCode, config, mobile, password)
   const errorCode = /^[a-z0-9_.-]{1,100}$/i.test(safeCode) ? safeCode : null
-  const rawMessage = [payload.msg, payload.message, payload.error_description]
+  const rawMessage = responseIsJson
+    ? [payload.msg, payload.message, payload.error_description]
     .find(value => typeof value === 'string')
+    : null
   const errorMessage = sanitizedAuthMessage(rawMessage, config, mobile, password)
   const diagnostic = {
     failureType: 'http',
     requestInitiated: true,
     httpResponseReceived: true,
     status: response.status,
+    responseContentType,
+    responseFormat: responseIsJson ? 'json' : 'non_json_or_invalid_json',
+    responseBodyLength: responseBody.length,
+    responseLooksLikeHtml: /^\s*(?:<!doctype\s+html|<html\b)/i.test(responseBody),
     host: new URL(config.url).hostname,
     path: '/auth/v1/token',
     supabaseErrorCode: errorCode,
     supabaseErrorMessage: errorMessage || null,
   }
 
+  if (['phone_provider_disabled', 'unsupported_provider'].includes(errorCode?.toLowerCase())) {
+    throw authFailure(
+      503,
+      'SUPABASE_AUTH_CONFIGURATION',
+      'Phone authentication is disabled in Supabase. Enable the Phone provider for this project.',
+      diagnostic,
+    )
+  }
+
   if (response.ok) {
-    if (typeof payload?.access_token !== 'string' || typeof payload?.user?.id !== 'string') {
+    const authSession = responseIsJson && payload.session && typeof payload.session === 'object'
+      ? payload.session
+      : payload
+    const user = authSession?.user || (responseIsJson ? payload.user : null)
+    if (typeof authSession?.access_token !== 'string' ||
+        typeof authSession?.refresh_token !== 'string' ||
+        typeof user?.id !== 'string') {
       throw authFailure(
         503,
         'SUPABASE_AUTH_UNEXPECTED_RESPONSE',
@@ -172,7 +201,10 @@ export async function passwordSession(config, mobile, password, { fetchImpl = fe
         diagnostic,
       )
     }
-    return payload
+    return {
+      ...authSession,
+      user,
+    }
   }
   if (response.status === 400 || response.status === 401) {
     if (['invalid_api_key', 'no_api_key', 'unauthorized', 'invalid_key'].includes(errorCode?.toLowerCase())) {
