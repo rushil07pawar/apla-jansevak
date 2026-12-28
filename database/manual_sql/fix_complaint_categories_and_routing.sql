@@ -430,8 +430,8 @@ begin
     end if;
   elsif v_name is null
      or pg_catalog.char_length(v_name) < 2
-     or pg_catalog.char_length(v_name) >
-       case when p_entity = 'category' then 80 else 160 end
+     or (p_entity = 'category' and pg_catalog.char_length(v_name) > 80)
+     or (p_entity = 'subcategory' and pg_catalog.char_length(v_name) > 160)
      or pg_catalog.char_length(coalesce(v_name_mr, '')) > 180 then
     raise exception using errcode = '22023', message = 'Enter a valid category or subcategory name';
   end if;
