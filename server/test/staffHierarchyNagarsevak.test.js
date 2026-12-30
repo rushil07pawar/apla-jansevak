@@ -255,8 +255,12 @@ test('staff profile rank is saved independently of designation hierarchy and is 
       authCreationCount += 1
       assert.equal(options.method, 'POST')
       const body = JSON.parse(options.body)
-      assert.equal(body.phone, '+919876543210')
-      assert.equal(body.phone_confirm, false)
+      assert.match(body.email, /^staff-[0-9a-f]{24}@staff\.aplajansevak\.invalid$/)
+      assert.equal(body.email_confirm, true)
+      assert.equal(body.phone, undefined)
+      assert.equal(body.phone_confirm, undefined)
+      assert.equal(body.user_metadata.phone, '+919876543210')
+      assert.equal(body.user_metadata.username, 'staff_9876543210')
       assert.notEqual(body.password, 'Abcd1234')
       return Response.json({ id: seniorUserId })
     }

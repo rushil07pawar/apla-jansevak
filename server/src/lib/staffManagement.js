@@ -654,14 +654,25 @@ export function validateStaffPassword(password) {
   return password
 }
 
-async function createAuthUser(config, mobile, password) {
+async function createAuthUser(config, profile, password) {
+  const internalEmail = `staff-${randomBytes(12).toString('hex')}@staff.aplajansevak.invalid`
+  const fullName = profile.full_name_en || profile.full_name_mr
+  const username = `staff_${profile.mobile_e164.slice(-10)}`
   return request(config, '/auth/v1/admin/users', {
     method: 'POST',
     body: JSON.stringify({
-      phone: mobile,
-      phone_confirm: false,
+      email: internalEmail,
+      email_confirm: true,
       password,
-      app_metadata: { account_type: 'staff' },
+      app_metadata: {
+        account_type: 'staff',
+      },
+      user_metadata: {
+        full_name: fullName,
+        username,
+        phone: profile.mobile_e164,
+        residential_address: 'Municipal staff account managed by the administrator',
+      },
     }),
   })
 }
@@ -675,7 +686,7 @@ export async function createStaffAccount(config, actorId, input) {
   const password = validateStaffPassword(input?.password)
   await ensureMobileAvailable(config, normalized.profile.mobile_e164)
   const authPassword = `${randomBytes(48).toString('base64url')}A1!`
-  const authUser = await createAuthUser(config, normalized.profile.mobile_e164, authPassword)
+  const authUser = await createAuthUser(config, normalized.profile, authPassword)
   if (!authUser?.id) throw new Error('Supabase Auth did not return the new staff user ID.')
   try {
     const profile = await manageStaff(config, actorId, 'upsert', authUser.id, normalized)
@@ -717,27 +728,9 @@ export async function updateStaffAccount(config, actorId, staffUserId, input) {
   const mobileChanged = existing.mobile_e164 !== normalized.profile.mobile_e164
   if (mobileChanged) {
     await ensureMobileAvailable(config, normalized.profile.mobile_e164, staffUserId)
-    await request(config, `/auth/v1/admin/users/${encodeURIComponent(staffUserId)}`, {
-      method: 'PUT',
-      body: JSON.stringify({ phone: normalized.profile.mobile_e164, phone_confirm: false }),
-    })
   }
-  try {
-    const profile = await manageStaff(config, actorId, 'upsert', staffUserId, normalized)
-    return { profile }
-  } catch (error) {
-    if (mobileChanged) {
-      try {
-        await request(config, `/auth/v1/admin/users/${encodeURIComponent(staffUserId)}`, {
-          method: 'PUT',
-          body: JSON.stringify({ phone: existing.mobile_e164, phone_confirm: false }),
-        })
-      } catch (rollbackError) {
-        error.rollbackError = rollbackError.message
-      }
-    }
-    throw error
-  }
+  const profile = await manageStaff(config, actorId, 'upsert', staffUserId, normalized)
+  return { profile }
 }
 
 export async function setStaffActive(config, actorId, staffUserId, active) {
